@@ -8,13 +8,14 @@
 //!
 //! Everything that decides something is OS-neutral and tested on any OS:
 //! settings, shortcuts, providers and keys, the brain command, the state
-//! machine, the notification text and the icon. The `win` module only calls
+//! machine, the notification text, the icon and the on-screen marker. The `win` module only calls
 //! the Windows APIs (tray, windows, microphone, Credential Manager).
 
 pub mod applog;
 pub mod hotkey;
 pub mod icon;
 pub mod launch;
+pub mod overlay;
 pub mod providers;
 pub mod report;
 pub mod settings;

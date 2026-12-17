@@ -49,6 +49,54 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Where the agent is about to act, for an on-screen marker: global points
+/// (physical pixels on Windows), told just before the input goes out, or
+/// instead of it in dry run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionMark {
+    pub x: f64,
+    pub y: f64,
+    /// Where a drag ends.
+    pub to: Option<(f64, f64)>,
+    /// The command's verb: click, drag, scroll, press, type...
+    pub verb: String,
+    /// Dry run: shown, never done.
+    pub planned_only: bool,
+}
+
+/// Told about every action that has a place on screen.
+pub type ActionObserver = Box<dyn FnMut(&ActionMark)>;
+
+/// The marker for planned events: the first pointer position, and the last
+/// one when it differs (a drag). None for keys and text, which have no place.
+pub fn mark_for(verb: &str, events: &[plan::PlannedEvent], planned_only: bool) -> Option<ActionMark> {
+    let points: Vec<(f64, f64)> = events
+        .iter()
+        .filter_map(|e| match e {
+            plan::PlannedEvent::MouseMove { x, y } => Some((*x, *y)),
+            _ => None,
+        })
+        .collect();
+    let (&first, &last) = (points.first()?, points.last()?);
+    Some(ActionMark {
+        x: first.0,
+        y: first.1,
+        to: (last != first).then_some(last),
+        verb: verb.to_string(),
+        planned_only,
+    })
+}
+
+/// The first word of a command line, as the marker's label.
+fn verb_of(line: &str) -> String {
+    line.split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(16)
+        .collect()
+}
+
 const KEEP_FRAMES: usize = 16;
 /// Push to talk audio per media frame: 100 ms of PCM16 at 24 kHz mono.
 pub const AUDIO_CHUNK_BYTES: usize = 4800;
@@ -112,6 +160,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// The on-screen marker, told where each action lands.
+    on_action: Option<ActionObserver>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -144,6 +194,7 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            on_action: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -500,6 +551,8 @@ impl<T: Transport> Client<T> {
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
+        let dry = self.cfg.mode == Mode::DryRun;
+        self.tell(mark_for(&verb_of(&c.line), &events, dry));
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
@@ -555,6 +608,17 @@ impl<T: Transport> Client<T> {
 
     /// The OS user-input monitor, polled between brain messages and before
     /// every command.
+    /// Tell `observer` where each action lands, just before it runs.
+    pub fn set_action_observer(&mut self, observer: ActionObserver) {
+        self.on_action = Some(observer);
+    }
+
+    fn tell(&mut self, mark: Option<ActionMark>) {
+        if let (Some(mark), Some(observer)) = (mark, self.on_action.as_mut()) {
+            observer(&mark);
+        }
+    }
+
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
     }
@@ -651,6 +715,17 @@ impl<T: Transport> Client<T> {
                     .into(),
             );
         }
+        // The element's centre, for the marker.
+        let centre = m.to_global(current.x + current.w / 2, current.y + current.h / 2).ok();
+        let dry = self.cfg.mode == Mode::DryRun;
+        let verb = verb_of(&c.line);
+        self.tell(centre.map(|(x, y)| ActionMark {
+            x,
+            y,
+            to: None,
+            verb,
+            planned_only: dry,
+        }));
         let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
         if self.cfg.mode == Mode::DryRun {
             let verb = match action {
@@ -784,5 +859,28 @@ mod tests {
         assert_eq!(sizes, [AUDIO_CHUNK_BYTES, AUDIO_CHUNK_BYTES, 10]);
         assert_eq!(seqs, [0, 1, 2]);
         assert!(c.send_audio(&[0u8; 3]).is_err(), "half a sample");
+    }
+
+    #[test]
+    fn marks_land_where_the_pointer_goes() {
+        use crate::lines::parse;
+        use crate::plan::plan;
+        let m = Mapping {
+            region: [100.0, 200.0, 10.0, 10.0],
+            frame: [10, 10],
+        };
+        let planned = |l: &str| plan(&parse(l).unwrap(), &m).unwrap();
+        let click = mark_for("click", &planned("click 1 2"), true).unwrap();
+        assert_eq!((click.x, click.y, click.to), (101.5, 202.5, None));
+        assert!(click.planned_only);
+        assert_eq!(click.verb, "click");
+        let drag = mark_for("drag", &planned("drag 1 1 8 8"), false).unwrap();
+        assert_eq!(drag.to, Some((108.5, 208.5)), "a drag shows where it ends");
+        assert_eq!(
+            mark_for("press", &planned("press a"), false),
+            None,
+            "keys have no place"
+        );
+        assert_eq!(verb_of("  click 1 2"), "click");
     }
 }

@@ -68,6 +68,8 @@ pub struct Settings {
     pub brain_url: String,
     /// How long one request may run.
     pub seconds: u64,
+    /// Show a marker where Freefall is about to act.
+    pub show_overlay: bool,
 }
 
 impl Default for Settings {
@@ -83,6 +85,7 @@ impl Default for Settings {
             ask_hotkey: "ctrl+shift+space".into(),
             brain_url: DEFAULT_BRAIN_URL.into(),
             seconds: 120,
+            show_overlay: true,
         }
     }
 }
@@ -269,6 +272,7 @@ mod tests {
         // Older files miss newer fields: the defaults fill them in.
         std::fs::write(&path, r#"{"mode":"guide"}"#).unwrap();
         assert_eq!(Settings::load(&path).0.talk_hotkey, "ctrl+space");
+        assert!(Settings::load(&path).0.show_overlay, "the marker is on by default");
         std::fs::write(&path, "{nope").unwrap();
         let (fallback, why) = Settings::load(&path);
         assert_eq!(fallback, Settings::default());

@@ -5,6 +5,7 @@
 pub mod cred;
 pub mod forms;
 pub mod mic;
+pub mod overlay;
 pub mod task;
 pub mod tray;
 
@@ -13,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use freefall_client_core::session::ActionMark;
 use freefall_windows::brain::{self, StartedBrain};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, HBRUSH};
@@ -41,9 +43,11 @@ pub fn wide(s: &str) -> Vec<u16> {
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_BRAIN: u32 = WM_APP + 2;
 const WM_DONE: u32 = WM_APP + 3;
+const WM_MARK: u32 = WM_APP + 4;
 const HOTKEY_TALK: i32 = 1;
 const HOTKEY_ASK: i32 = 2;
 const TIMER_TALK: usize = 1;
+const TIMER_MARK: usize = 2;
 /// Shorter than this is a tap, not speech.
 const MIN_TALK: Duration = Duration::from_millis(300);
 /// The brain transcribes at most 60 s at a time.
@@ -55,6 +59,7 @@ const MENU_SETTINGS: usize = 1020;
 const MENU_LOG: usize = 1021;
 const MENU_RESTART: usize = 1022;
 const MENU_QUIT: usize = 1023;
+const MENU_OVERLAY: usize = 1024;
 
 /// What worker threads hand back to the UI thread.
 #[derive(Default)]
@@ -63,12 +68,15 @@ struct Shared {
     /// The latest brain start: (generation, note or error).
     brain_result: Option<(u64, Result<Vec<String>, String>)>,
     task_result: Option<(Vec<String>, Result<(), String>)>,
+    /// The latest place the running request acts on.
+    mark: Option<ActionMark>,
 }
 
 struct App {
     hwnd: HWND,
     tray: tray::Tray,
     look: forms::Look,
+    overlay: overlay::Overlay,
     settings: Settings,
     settings_path: Option<PathBuf>,
     log: AppLog,
@@ -158,6 +166,7 @@ unsafe fn start() -> Result<(), String> {
         for (name, brush) in [
             (w!("FreefallApp"), HBRUSH::default()),
             (w!("FreefallForm"), HBRUSH((COLOR_BTNFACE.0 + 1) as isize as *mut _)),
+            (w!("FreefallMark"), HBRUSH::default()),
         ] {
             let class = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -206,6 +215,10 @@ unsafe fn start() -> Result<(), String> {
         let app = App {
             hwnd,
             tray: tray::Tray::add(hwnd, WM_TRAY, size),
+            overlay: {
+                let look = forms::Look::system();
+                overlay::Overlay::new(look.scale, look.font)
+            },
             look: forms::Look::system(),
             talk: Hotkey::parse(&s.talk_hotkey).unwrap_or(Hotkey::parse("ctrl+space").unwrap()),
             settings: s,
@@ -444,14 +457,66 @@ impl App {
         let settings = self.settings.clone();
         let shared = self.shared.clone();
         let hwnd = self.hwnd.0 as isize;
+        let marks = self.shared.clone();
         std::thread::spawn(move || {
-            let result = task::run(&settings, request);
+            // Made on this thread: the observer runs here, inside the session.
+            let on_action: Option<freefall_client_core::session::ActionObserver> = settings.show_overlay.then(|| {
+                Box::new(move |mark: &ActionMark| {
+                    lock(&marks).mark = Some(mark.clone());
+                    // SAFETY: as in start_brain.
+                    unsafe {
+                        let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_MARK, WPARAM(0), LPARAM(0));
+                    }
+                    // The marker is on screen before the input goes out.
+                    std::thread::sleep(crate::overlay::lead_time(mark.planned_only));
+                }) as freefall_client_core::session::ActionObserver
+            });
+            let result = task::run(&settings, request, on_action);
             lock(&shared).task_result = Some(result);
             // SAFETY: as in start_brain.
             unsafe {
                 let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_DONE, WPARAM(0), LPARAM(0));
             }
         });
+    }
+
+    fn on_mark(&mut self) {
+        let Some(mark) = lock(&self.shared).mark.take() else {
+            return;
+        };
+        if self.phase != Phase::Working {
+            return; // a late mark from a request that already ended
+        }
+        self.overlay.show(&mark);
+        // SAFETY: a timer on our own window; setting it again restarts it.
+        unsafe {
+            SetTimer(
+                Some(self.hwnd),
+                TIMER_MARK,
+                crate::overlay::SHOW_FOR.as_millis() as u32,
+                None,
+            );
+        }
+    }
+
+    fn hide_mark(&mut self) {
+        self.overlay.hide();
+        // SAFETY: our own timer.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_MARK);
+        }
+    }
+
+    fn toggle_overlay(&mut self) {
+        let mut s = self.settings.clone();
+        s.show_overlay = !s.show_overlay;
+        if let Some(path) = &self.settings_path {
+            let _ = s.save(path);
+        }
+        self.settings = s;
+        if !self.settings.show_overlay {
+            self.hide_mark();
+        }
     }
 
     fn on_done(&mut self) {
@@ -465,6 +530,7 @@ impl App {
         self.log.write(&applog::stamp(), &logged);
         let n = report::notice(&lines, &outcome);
         self.tray.notify(&n.title, &n.body, n.error);
+        self.hide_mark();
         self.input(Input::Finished);
     }
 
@@ -680,13 +746,14 @@ fn start_brain(s: &Settings) -> (Option<StartedBrain>, Result<Vec<String>, Strin
 /// The tray's right-click menu. Built and shown without holding the app,
 /// since the menu runs its own message loop.
 fn show_menu(hwnd: HWND, x: i32, y: i32) {
-    let Some((mode, background_ok, ask_key)) = with_app(|a| {
+    let Some((mode, background_ok, ask_key, show_overlay)) = with_app(|a| {
         (
             a.settings.mode,
             a.settings.private().is_some(),
             Hotkey::parse(&a.settings.ask_hotkey)
                 .map(|h| h.display())
                 .unwrap_or_default(),
+            a.settings.show_overlay,
         )
     }) else {
         return;
@@ -711,6 +778,8 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
             add(flags, MENU_MODE + i, m.label());
         }
         add(MF_SEPARATOR, 0, "");
+        let check = if show_overlay { MF_CHECKED } else { MF_UNCHECKED };
+        add(MF_STRING | check, MENU_OVERLAY, "Show where Freefall acts");
         add(MF_STRING, MENU_SETTINGS, "Settings…");
         add(MF_STRING, MENU_LOG, "Open log");
         add(MF_STRING, MENU_RESTART, "Restart brain");
@@ -733,6 +802,9 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
     match chosen {
         MENU_ASK => {
             with_app(|a| a.on_ask());
+        }
+        MENU_OVERLAY => {
+            with_app(|a| a.toggle_overlay());
         }
         MENU_SETTINGS => {
             with_app(|a| a.open_settings());
@@ -788,6 +860,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 _ => Some(()),
             };
             if r.is_none() {
+                retry(hwnd, msg, wparam, lparam);
+            }
+            Some(())
+        }
+        WM_TIMER if wparam.0 == TIMER_MARK => {
+            with_app(|a| a.hide_mark());
+            Some(())
+        }
+        WM_MARK => {
+            if with_app(|a| a.on_mark()).is_none() {
                 retry(hwnd, msg, wparam, lparam);
             }
             Some(())
