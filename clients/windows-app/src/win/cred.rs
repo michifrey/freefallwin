@@ -43,10 +43,8 @@ pub fn load(env: &str) -> Option<String> {
     // SAFETY: `out` is freed with CredFree below.
     unsafe {
         CredReadW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None, &mut out).ok()?;
-        if out.is_null() {
-            return None;
-        }
-        let c = &*out;
+        // Null only if CredReadW broke its contract; as_ref checks it.
+        let c = out.as_ref()?;
         // An empty credential has no blob (a null pointer): no key, and no
         // slice from it, which must never be built from null.
         let key = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
