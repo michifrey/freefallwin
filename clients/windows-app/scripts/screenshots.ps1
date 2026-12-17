@@ -28,7 +28,7 @@ public static class W {
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool repaint);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);
@@ -131,7 +131,7 @@ try {
     }
     [void][W]::PostMessageW($menu, $WM_KEYDOWN, [IntPtr]$VK_RETURN, [IntPtr]::Zero)
     $form = Wait-Window 'FreefallForm' 'Freefall Settings'
-    $r = [W]::Frame($form); [void][W]::MoveWindow($form, 120, 80, $r.R - $r.L, $r.B - $r.T, $true)
+    [void][W]::SetWindowPos($form, [IntPtr]::Zero, 120, 80, 0, 0, 0x0015)  # NOSIZE | NOZORDER | NOACTIVATE
     [void][W]::SetForegroundWindow($form)
     Start-Sleep -Milliseconds 800
     $c = New-Object W+RECT; [void][W]::GetClientRect($form, [ref]$c)
@@ -144,7 +144,7 @@ try {
     # (closed, never sent).
     [void][W]::PostMessageW($main, $WM_TRAY, [IntPtr]$at, [IntPtr]$NIN_SELECT)
     $form = Wait-Window 'FreefallForm' 'Ask Freefall'
-    $r = [W]::Frame($form); [void][W]::MoveWindow($form, 120, 80, $r.R - $r.L, $r.B - $r.T, $true)
+    [void][W]::SetWindowPos($form, [IntPtr]::Zero, 120, 80, 0, 0, 0x0015)  # NOSIZE | NOZORDER | NOACTIVATE
     [void][W]::SendMessageW([W]::GetDlgItem($form, $ID_ASK_TEXT), $WM_SETTEXT, [IntPtr]::Zero, 'Add coffee to my shopping list')
     [void][W]::SetForegroundWindow($form)
     Start-Sleep -Milliseconds 800
