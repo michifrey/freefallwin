@@ -43,9 +43,18 @@ pub fn load(env: &str) -> Option<String> {
     // SAFETY: `out` is freed with CredFree below.
     unsafe {
         CredReadW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None, &mut out).ok()?;
+        if out.is_null() {
+            return None;
+        }
         let c = &*out;
-        let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-        let key = String::from_utf8(bytes.to_vec()).ok();
+        // An empty credential has no blob (a null pointer): no key, and no
+        // slice from it, which must never be built from null.
+        let key = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
+            None
+        } else {
+            let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
+            String::from_utf8(bytes.to_vec()).ok().filter(|k| !k.is_empty())
+        };
         CredFree(out as *const _);
         key
     }

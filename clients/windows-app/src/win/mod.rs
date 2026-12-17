@@ -759,6 +759,9 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
+const NIN_SELECT: u32 = WM_USER;
+const NIN_KEYSELECT: u32 = WM_USER + 1;
+
 fn loword(v: usize) -> u32 {
     (v & 0xFFFF) as u32
 }
@@ -809,7 +812,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             match loword(lparam.0 as usize) {
                 WM_CONTEXTMENU => show_menu(hwnd, signed_word(wparam.0), signed_word(wparam.0 >> 16)),
                 // NIN_SELECT (left click) and NIN_KEYSELECT (Enter on the icon).
-                0x400 | 0x401 | WM_LBUTTONUP => {
+                NIN_SELECT | NIN_KEYSELECT => {
                     with_app(|a| a.on_ask());
                 }
                 _ => {}
