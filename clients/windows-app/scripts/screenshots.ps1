@@ -15,7 +15,7 @@ param(
     [Parameter(Mandatory)] [string]$Out
 )
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -26,6 +26,7 @@ public static class W {
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, string l);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool repaint);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -120,7 +121,7 @@ try {
     [void][W]::PostMessageW($main, $WM_TRAY, [IntPtr]$at, [IntPtr]$WM_CONTEXTMENU)
     $menu = Wait-Window '#32768' ''
     Start-Sleep -Milliseconds 800
-    Save-Window $menu 'tray-menu' 6
+    Save-Window $menu 'tray-menu'
 
     # Settings, chosen in that menu: the sixth item (Ask, three modes, the
     # marker, Settings), keyed in as the menu's own loop reads them.
@@ -133,6 +134,8 @@ try {
     $r = [W]::Frame($form); [void][W]::MoveWindow($form, 120, 80, $r.R - $r.L, $r.B - $r.T, $true)
     [void][W]::SetForegroundWindow($form)
     Start-Sleep -Milliseconds 800
+    $c = New-Object W+RECT; [void][W]::GetClientRect($form, [ref]$c)
+    Write-Host "settings client area: $($c.R) x $($c.B) (want 480 x 446 at 96 dpi)"
     Save-Window $form 'settings'
     [void][W]::PostMessageW($form, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 500
@@ -142,46 +145,48 @@ try {
     [void][W]::PostMessageW($main, $WM_TRAY, [IntPtr]$at, [IntPtr]$NIN_SELECT)
     $form = Wait-Window 'FreefallForm' 'Ask Freefall'
     $r = [W]::Frame($form); [void][W]::MoveWindow($form, 120, 80, $r.R - $r.L, $r.B - $r.T, $true)
-    [void][W]::SendMessageW([W]::GetDlgItem($form, $ID_ASK_TEXT), $WM_SETTEXT, [IntPtr]::Zero, 'Open Notepad and write a shopping list')
+    [void][W]::SendMessageW([W]::GetDlgItem($form, $ID_ASK_TEXT), $WM_SETTEXT, [IntPtr]::Zero, 'Add coffee to my shopping list')
     [void][W]::SetForegroundWindow($form)
     Start-Sleep -Milliseconds 800
     Save-Window $form 'ask'
     [void][W]::PostMessageW($form, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 500
 
-    # The marker over Notepad's File menu: dry run (would click), then acting.
-    $text = Join-Path $Out 'shopping list.txt'
-    Set-Content -Path $text -Value "Milk`r`nBread`r`nApples`r`nCoffee"
-    $pad = Start-Process notepad.exe -ArgumentList "`"$text`"" -PassThru
-    Start-Sleep -Seconds 3
-    $pad.Refresh()
-    $np = $pad.MainWindowHandle
-    if ($np -eq [IntPtr]::Zero) { $np = [W]::FindWindowW('Notepad', [NullString]::Value) }
-    [void][W]::MoveWindow($np, 160, 100, 720, 460, $true)
-    [void][W]::SetForegroundWindow($np)
+    # The marker over a small window of this script's own, on the button
+    # Freefall is about to press: dry run (would click), then acting.
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'Shopping list'; $f.StartPosition = 'Manual'; $f.TopMost = $true
+    $f.Location = New-Object System.Drawing.Point 160, 100
+    $f.ClientSize = New-Object System.Drawing.Size 520, 240
+    $f.Font = New-Object System.Drawing.Font 'Segoe UI', 10
+    $list = New-Object System.Windows.Forms.ListBox
+    $list.Location = New-Object System.Drawing.Point 16, 16; $list.Size = New-Object System.Drawing.Size 300, 208
+    [void]$list.Items.AddRange(@('Milk', 'Bread', 'Apples'))
+    $item = New-Object System.Windows.Forms.TextBox
+    $item.Location = New-Object System.Drawing.Point 332, 16; $item.Width = 172; $item.Text = 'Coffee'
+    $add = New-Object System.Windows.Forms.Button
+    $add.Text = 'Add to list'
+    $add.Location = New-Object System.Drawing.Point 332, 52; $add.Size = New-Object System.Drawing.Size 172, 34
+    $f.Controls.AddRange(@($list, $item, $add))
+    $f.Show()
     [void][W]::SetCursorPos(5, 5)
-    Start-Sleep -Seconds 1
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($np)
-    $cond = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), 'File'
-    $file = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-    if ($null -eq $file) { throw "no File menu in Notepad" }
-    $b = $file.Current.BoundingRectangle
-    $cx = [int]($b.X + $b.Width / 2); $cy = [int]($b.Y + $b.Height / 2)
-    $r = [W]::Frame($np)
+    for ($i = 0; $i -lt 20; $i++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
+    $centre = $add.PointToScreen((New-Object System.Drawing.Point ([int]($add.Width / 2)), ([int]($add.Height / 2))))
+    $r = [W]::Frame($f.Handle)
     foreach ($kind in @('dry', 'act')) {
         $dir = Join-Path $Out "marker-$kind"
-        $partArgs = @($dir, $cx, $cy)
+        $partArgs = @($dir, $centre.X, $centre.Y)
         if ($kind -eq 'act') { $partArgs += '--act' }
-        & $Parts @args
+        & $Parts @partArgs
         if ($LASTEXITCODE -ne 0) { throw "marker_parts failed" }
-        $w = $r.R - $r.L; $h = [Math]::Min(300, $r.B - $r.T)
-        $bmp = Capture $r.L $r.T $w $h
+        [System.Windows.Forms.Application]::DoEvents()
+        $bmp = Capture $r.L $r.T ($r.R - $r.L) ($r.B - $r.T)
         Add-Marker $bmp $r.L $r.T $dir
         $bmp.Save((Join-Path $Out "marker-$kind.png"), [System.Drawing.Imaging.ImageFormat]::Png)
         $bmp.Dispose()
         Write-Host "saved marker-$kind.png"
     }
-    Stop-Process -Id $pad.Id -Force -ErrorAction SilentlyContinue
+    $f.Close()
 }
 finally {
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
