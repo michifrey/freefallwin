@@ -1,0 +1,183 @@
+# Screenshots of the Windows desktop app for the README, taken on a real
+# Windows desktop (the CI runner's): the tray menu, Settings, Ask, and the
+# marker that shows where Freefall acts.
+#
+#   powershell -File clients/windows-app/scripts/screenshots.ps1 -App <freefall-app.exe> -Parts <marker_parts.exe> -Out <dir>
+#
+# A brain must already listen on 127.0.0.1:8765 (any provider; the app only
+# shows its menus and forms here, it runs no request). The marker's real
+# windows are left out of every screen capture on purpose (the model never
+# sees them), so its pixels come from marker_parts.exe, the app's own drawing
+# code, laid over a capture of the same spot.
+param(
+    [Parameter(Mandatory)] [string]$App,
+    [Parameter(Mandatory)] [string]$Parts,
+    [Parameter(Mandatory)] [string]$Out
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class W {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, string l);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool repaint);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);
+    public delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n);
+    // The first visible top-level window of class `cls` (menus keep a hidden one around).
+    public static IntPtr Visible(string cls) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            var sb = new System.Text.StringBuilder(64);
+            GetClassNameW(h, sb, 64);
+            if (sb.ToString() == cls && IsWindowVisible(h)) { found = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+    public static RECT Frame(IntPtr h) {
+        RECT r;
+        if (DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT))) != 0) GetWindowRect(h, out r);
+        return r;
+    }
+}
+'@
+[void][W]::SetProcessDPIAware()
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+
+$WM_APP = 0x8000; $WM_TRAY = $WM_APP + 1; $WM_COMMAND = 0x0111; $WM_CLOSE = 0x0010; $WM_SETTEXT = 0x000C
+$WM_CONTEXTMENU = 0x007B; $MENU_ASK = 1001; $MENU_SETTINGS = 1020; $ID_ASK_TEXT = 101
+
+function Wait-Window([string]$cls, [string]$title, [int]$seconds = 20) {
+    $until = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $until) {
+        $h = if ($title) { [W]::FindWindowW($cls, $title) } else { [W]::Visible($cls) }
+        if ($h -ne [IntPtr]::Zero) { return $h }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "no window $cls '$title'"
+}
+
+function Capture([int]$x, [int]$y, [int]$w, [int]$h) {
+    $bmp = New-Object System.Drawing.Bitmap $w, $h, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size $w, $h))
+    $g.Dispose()
+    return $bmp
+}
+
+function Save-Window([IntPtr]$h, [string]$name, [int]$pad = 0) {
+    $r = [W]::Frame($h)
+    $bmp = Capture ($r.L - $pad) ($r.T - $pad) ($r.R - $r.L + 2 * $pad) ($r.B - $r.T + 2 * $pad)
+    $bmp.Save((Join-Path $Out "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+    Write-Host "saved $name.png"
+}
+
+# Lay the marker parts in $dir over $bmp, whose top left is at ($ox, $oy) on screen.
+function Add-Marker($bmp, [int]$ox, [int]$oy, [string]$dir) {
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    foreach ($line in Get-Content (Join-Path $dir 'parts.txt')) {
+        $x, $y, $w, $h, $file = $line -split ' '
+        $w = [int]$w; $h = [int]$h
+        $bytes = [System.IO.File]::ReadAllBytes((Join-Path $dir $file))
+        $part = New-Object System.Drawing.Bitmap $w, $h, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+        $rect = New-Object System.Drawing.Rectangle 0, 0, $w, $h
+        $data = $part.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $part.PixelFormat)
+        for ($row = 0; $row -lt $h; $row++) {
+            [System.Runtime.InteropServices.Marshal]::Copy($bytes, $row * $w * 4, [IntPtr]($data.Scan0.ToInt64() + $row * $data.Stride), $w * 4)
+        }
+        $part.UnlockBits($data)
+        $g.DrawImage($part, [int]$x - $ox, [int]$y - $oy, $w, $h)
+        $part.Dispose()
+    }
+    $g.Dispose()
+}
+
+# The app, with fresh settings of its own (dry run, nothing saved elsewhere).
+$appData = Join-Path $Out 'profile'
+New-Item -ItemType Directory -Force -Path $appData | Out-Null
+$env:APPDATA = $appData; $env:LOCALAPPDATA = $appData
+$proc = Start-Process -FilePath $App -PassThru
+try {
+    $main = Wait-Window 'FreefallApp' 'Freefall'
+    Start-Sleep -Seconds 4   # the brain check and its notification
+
+    # Settings.
+    [void][W]::PostMessageW($main, $WM_COMMAND, [IntPtr]$MENU_SETTINGS, [IntPtr]::Zero)
+    $form = Wait-Window 'FreefallForm' 'Freefall Settings'
+    $r = [W]::Frame($form); [void][W]::MoveWindow($form, 120, 80, $r.R - $r.L, $r.B - $r.T, $true)
+    [void][W]::SetForegroundWindow($form)
+    Start-Sleep -Milliseconds 800
+    Save-Window $form 'settings'
+    [void][W]::PostMessageW($form, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+
+    # Ask, with a request typed in (closed, never sent).
+    [void][W]::PostMessageW($main, $WM_COMMAND, [IntPtr]$MENU_ASK, [IntPtr]::Zero)
+    $form = Wait-Window 'FreefallForm' 'Ask Freefall'
+    $r = [W]::Frame($form); [void][W]::MoveWindow($form, 120, 80, $r.R - $r.L, $r.B - $r.T, $true)
+    [void][W]::SendMessageW([W]::GetDlgItem($form, $ID_ASK_TEXT), $WM_SETTEXT, [IntPtr]::Zero, 'Open Notepad and write a shopping list')
+    [void][W]::SetForegroundWindow($form)
+    Start-Sleep -Milliseconds 800
+    Save-Window $form 'ask'
+    [void][W]::PostMessageW($form, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+
+    # The tray menu, opened as a right click on the icon does.
+    $at = 600 + (500 -shl 16)
+    [void][W]::PostMessageW($main, $WM_TRAY, [IntPtr]$at, [IntPtr]$WM_CONTEXTMENU)
+    $menu = Wait-Window '#32768' ''
+    Start-Sleep -Milliseconds 800
+    Save-Window $menu 'tray-menu' 6
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Start-Sleep -Milliseconds 500
+
+    # The marker over Notepad's File menu: dry run (would click), then acting.
+    $text = Join-Path $Out 'shopping list.txt'
+    Set-Content -Path $text -Value "Milk`r`nBread`r`nApples`r`nCoffee"
+    $pad = Start-Process notepad.exe -ArgumentList "`"$text`"" -PassThru
+    Start-Sleep -Seconds 3
+    $pad.Refresh()
+    $np = $pad.MainWindowHandle
+    if ($np -eq [IntPtr]::Zero) { $np = [W]::FindWindowW('Notepad', [NullString]::Value) }
+    [void][W]::MoveWindow($np, 160, 100, 720, 460, $true)
+    [void][W]::SetForegroundWindow($np)
+    [void][W]::SetCursorPos(5, 5)
+    Start-Sleep -Seconds 1
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($np)
+    $cond = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), 'File'
+    $file = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    if ($null -eq $file) { throw "no File menu in Notepad" }
+    $b = $file.Current.BoundingRectangle
+    $cx = [int]($b.X + $b.Width / 2); $cy = [int]($b.Y + $b.Height / 2)
+    $r = [W]::Frame($np)
+    foreach ($kind in @('dry', 'act')) {
+        $dir = Join-Path $Out "marker-$kind"
+        $partArgs = @($dir, $cx, $cy)
+        if ($kind -eq 'act') { $partArgs += '--act' }
+        & $Parts @args
+        if ($LASTEXITCODE -ne 0) { throw "marker_parts failed" }
+        $w = $r.R - $r.L; $h = [Math]::Min(300, $r.B - $r.T)
+        $bmp = Capture $r.L $r.T $w $h
+        Add-Marker $bmp $r.L $r.T $dir
+        $bmp.Save((Join-Path $Out "marker-$kind.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Dispose()
+        Write-Host "saved marker-$kind.png"
+    }
+    Stop-Process -Id $pad.Id -Force -ErrorAction SilentlyContinue
+}
+finally {
+    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+}

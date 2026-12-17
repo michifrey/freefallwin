@@ -1,0 +1,61 @@
+# Screenshots of the Windows desktop app for the README, on the runner's real
+# desktop: Settings, Ask, the tray menu and the marker. Run by hand; nothing
+# is committed or uploaded: the PNGs are printed to the log as base64
+# (SHOT lines) for a maintainer to check and add to assets/windows/.
+# Read-only token, no secrets, actions pinned by commit.
+name: Windows screenshots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.98.1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  screenshots:
+    name: screenshots
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Rust toolchain (pinned)
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Build the app and the marker drawer
+        shell: bash
+        run: cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-windows-app --bin freefall-app --example marker_parts
+      - name: Brain with the fake model (the app only shows its menus and forms)
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check -e .
+          Start-Process -FilePath freefall -ArgumentList 'serve', '--provider', 'fake' -WindowStyle Hidden
+          $until = (Get-Date).AddSeconds(60)
+          while (-not (Test-NetConnection 127.0.0.1 -Port 8765 -InformationLevel Quiet -WarningAction SilentlyContinue)) {
+            if ((Get-Date) -gt $until) { throw "the brain did not start" }
+            Start-Sleep -Seconds 1
+          }
+      - name: Take the screenshots
+        shell: powershell
+        run: |
+          clients/windows-app/scripts/screenshots.ps1 -App clients/target/release/freefall-app.exe -Parts clients/target/release/examples/marker_parts.exe -Out shots
+      - name: Print them as base64
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem shots -Filter *.png) {
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
+            "SHOT-BEGIN $($f.Name)"
+            for ($i = 0; $i -lt $b.Length; $i += 3000) { "SHOT " + $b.Substring($i, [Math]::Min(3000, $b.Length - $i)) }
+            "SHOT-END $($f.Name)"
+          }
