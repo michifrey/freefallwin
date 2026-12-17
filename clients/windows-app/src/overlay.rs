@@ -1,86 +1,102 @@
-//! The on-screen marker: a ring where Freefall is about to act, a smaller
-//! ring where a drag ends, and a short label. Drawn in code; the `win`
-//! module puts it in click-through windows that screen capture leaves out.
+//! The companion: the Drop flies to where Freefall is about to act and
+//! points its tip at the spot, with a short word beside it, as on macOS.
+//! Drawn in code (`drop`); the `win` module puts it in click-through windows
+//! that screen capture leaves out, so the model never sees it.
 
 use std::time::Duration;
 
 use freefall_client_core::session::ActionMark;
 
-/// How long a marker stays on screen.
-pub const SHOW_FOR: Duration = Duration::from_millis(1400);
-/// How long the session waits after telling the overlay, so the marker is on
-/// screen before the input goes out (and, in dry run, so you can follow it).
+use crate::drop::{Body, Glyph, Style, palette};
+
+/// How long the companion stays after the last action, or after the result.
+pub const SHOW_FOR: Duration = Duration::from_millis(1600);
+/// How long the session waits after telling the companion, so it has landed
+/// before the input goes out (and, in dry run, so you can follow it).
 pub fn lead_time(planned_only: bool) -> Duration {
     if planned_only {
-        Duration::from_millis(450)
+        Duration::from_millis(650)
     } else {
-        Duration::from_millis(180)
+        Duration::from_millis(320)
+    }
+}
+/// The flight takes the lead time less a moment to settle on the spot.
+pub fn flight_time(planned_only: bool) -> Duration {
+    lead_time(planned_only).saturating_sub(Duration::from_millis(70))
+}
+
+/// Pixels per Drop unit at 96 dpi (the Drop is 28 units across).
+pub const UNITS_PX: f32 = 1.25;
+/// The smaller Drop where a drag ends, as a share of the companion.
+pub const END_SCALE: f32 = 0.6;
+
+/// What the companion shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mood {
+    /// On its way, or about to act (`planned_only`: dry run, it only shows).
+    Acting { planned_only: bool },
+    /// The request finished.
+    Done,
+    /// The request stopped with an error.
+    Failed,
+}
+
+/// How the Drop is drawn for `mood`.
+pub fn style(mood: Mood) -> Style {
+    let (body, glyph) = match mood {
+        Mood::Acting { .. } => (Body::CANOPY, Glyph::None),
+        Mood::Done => (Body::CANOPY, Glyph::Check),
+        Mood::Failed => (Body::CUTAWAY, Glyph::Bang),
+    };
+    Style {
+        body,
+        glyph,
+        outline: true,
+        glow: true,
     }
 }
 
-/// Ring diameter at 96 dpi.
-pub const RING: u32 = 44;
-/// The smaller ring where a drag ends.
-pub const END_RING: u32 = 26;
-
-/// Blue for "would act" (dry run), amber for "acts now".
-pub fn color(planned_only: bool) -> [u8; 3] {
-    if planned_only {
-        [0x1F, 0x6F, 0xEB]
-    } else {
-        [0xF5, 0x8A, 0x07]
+/// The dot in the word pill: blue for "would", orange for acting, green
+/// for done, red for an error (the macOS status colours).
+pub fn dot(mood: Mood) -> [u8; 3] {
+    match mood {
+        Mood::Acting { planned_only: true } => palette::SKY,
+        Mood::Acting { planned_only: false } => palette::CANOPY,
+        Mood::Done => palette::LANDED,
+        Mood::Failed => palette::CUTAWAY,
     }
 }
 
-/// The label under the ring: `click` or `would click`.
+/// The word beside the Drop: `Would click` in dry run, `Click` when acting.
 pub fn label(mark: &ActionMark) -> String {
-    let verb = if mark.verb.is_empty() {
-        "act"
-    } else {
-        mark.verb.as_str()
+    let verb = match mark.verb.as_str() {
+        "" => "act".to_string(),
+        v => v.replace('_', " "),
     };
     if mark.planned_only {
-        format!("would {verb}")
+        format!("Would {verb}")
     } else {
-        verb.to_string()
+        let mut c = verb.chars();
+        c.next()
+            .map(|f| f.to_uppercase().chain(c).collect())
+            .unwrap_or_default()
     }
 }
 
-/// Top-left of a `size`-pixel square centred on (x, y), in whole pixels.
-pub fn centred(x: f64, y: f64, size: u32) -> (i32, i32) {
-    let half = size as f64 / 2.0;
-    ((x - half).round() as i32, (y - half).round() as i32)
-}
-
-/// A ring with a dot in the middle, `size`×`size`, top row first, BGRA
-/// premultiplied (what UpdateLayeredWindow takes). Everything else is clear.
-pub fn ring_pixels(size: u32, rgb: [u8; 3]) -> Vec<u8> {
-    let s = size as f32;
-    let c = (s - 1.0) / 2.0;
-    let outer = s / 2.0 - 1.0;
-    let width = (s / 11.0).max(2.0);
-    let dot = (s / 14.0).max(1.5);
-    let mut out = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-            // Anti-aliased band between outer - width and outer, plus the dot.
-            let band = (outer - d + 0.5).clamp(0.0, 1.0) * (d - (outer - width) + 0.5).clamp(0.0, 1.0);
-            let centre = (dot - d + 0.5).clamp(0.0, 1.0);
-            // A soft white halo just inside the ring keeps it visible on any background.
-            let halo =
-                0.35 * (outer - width - d + 0.5).clamp(0.0, 1.0) * (d - (outer - width - 2.0) + 0.5).clamp(0.0, 1.0);
-            let (a, white) = if band.max(centre) > 0.0 {
-                (band.max(centre), false)
-            } else {
-                (halo, true)
-            };
-            let [r, g, b] = if white { [255, 255, 255] } else { rgb };
-            let pm = |v: u8| (v as f32 * a).round() as u8;
-            out.extend_from_slice(&[pm(b), pm(g), pm(r), (a * 255.0).round() as u8]);
-        }
-    }
-    out
+/// Where the tip is `t` (0..1) of the way through a flight from `from` to
+/// `to`: eased in and out, on an arc that lifts with the distance (up to 110
+/// points, as on macOS).
+pub fn flight(from: (f64, f64), to: (f64, f64), t: f64) -> (f64, f64) {
+    let t = t.clamp(0.0, 1.0);
+    let e = if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    };
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let d = (dx * dx + dy * dy).sqrt();
+    let lift = (d * 0.22).min(110.0) * 4.0 * e * (1.0 - e);
+    (from.0 + dx * e, from.1 + dy * e - lift)
 }
 
 #[cfg(test)]
@@ -99,36 +115,40 @@ mod tests {
 
     #[test]
     fn dry_run_says_would() {
-        assert_eq!(label(&mark(true)), "would click");
-        assert_eq!(label(&mark(false)), "click");
-        let blank = ActionMark {
-            verb: String::new(),
+        assert_eq!(label(&mark(true)), "Would click");
+        assert_eq!(label(&mark(false)), "Click");
+        let other = |verb: &str| ActionMark {
+            verb: verb.into(),
             ..mark(false)
         };
-        assert_eq!(label(&blank), "act");
-        assert_ne!(color(true), color(false));
+        assert_eq!(label(&other("")), "Act");
+        assert_eq!(label(&other("double_click")), "Double click");
+        assert_ne!(
+            dot(Mood::Acting { planned_only: true }),
+            dot(Mood::Acting { planned_only: false })
+        );
         assert!(lead_time(true) > lead_time(false));
+        assert!(flight_time(false) < lead_time(false));
     }
 
     #[test]
-    fn rings_are_centred_on_the_point() {
-        assert_eq!(centred(100.0, 50.0, 44), (78, 28));
-        assert_eq!(centred(0.0, 0.0, 26), (-13, -13));
+    fn the_drop_says_how_it_ended() {
+        assert_eq!(style(Mood::Done).glyph, Glyph::Check);
+        assert_eq!(style(Mood::Failed).glyph, Glyph::Bang);
+        assert_eq!(style(Mood::Acting { planned_only: true }).glyph, Glyph::None);
+        assert!(style(Mood::Done).glow && style(Mood::Done).outline);
     }
 
     #[test]
-    fn the_ring_is_hollow_and_premultiplied() {
-        let size = 44;
-        let px = ring_pixels(size, color(false));
-        assert_eq!(px.len(), (size * size * 4) as usize);
-        let at = |x: u32, y: u32| &px[((y * size + x) * 4) as usize..][..4];
-        assert_eq!(at(0, 0)[3], 0, "corners are clear");
-        assert_eq!(at(21, 0)[3], 0, "outside the ring is clear");
-        assert!(at(21, 2)[3] > 200, "the ring is drawn");
-        assert!(at(21, 12)[3] < 10, "between ring and dot is see-through");
-        assert!(at(21, 21)[3] > 200, "the dot marks the exact point");
-        for p in px.chunks(4) {
-            assert!(p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3], "premultiplied");
-        }
+    fn a_flight_starts_and_lands_exactly_and_arcs_up_between() {
+        let (from, to) = ((0.0, 500.0), (400.0, 500.0));
+        assert_eq!(flight(from, to, 0.0), from);
+        assert_eq!(flight(from, to, 1.0), to);
+        let mid = flight(from, to, 0.5);
+        assert!((mid.0 - 200.0).abs() < 1e-9);
+        assert!((mid.1 - (500.0 - 88.0)).abs() < 1e-9, "lifted 0.22 × 400: {mid:?}");
+        let far = flight((0.0, 0.0), (2000.0, 0.0), 0.5);
+        assert!((far.1 + 110.0).abs() < 1e-9, "the lift is capped");
+        assert_eq!(flight(from, to, 2.0), to, "past the end it stays put");
     }
 }

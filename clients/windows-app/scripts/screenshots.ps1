@@ -1,11 +1,12 @@
 # Screenshots of the Windows desktop app for the README, taken on a real
-# Windows desktop (the CI runner's): the tray menu, Settings, Ask, and the
-# marker that shows where Freefall acts.
+# Windows desktop (the CI runner's): the tray menu, the panel (Ask, a dry-run
+# request on its card, Settings), and the companion that shows where
+# Freefall acts.
 #
 #   powershell -File clients/windows-app/scripts/screenshots.ps1 -App <freefall-app.exe> -Parts <marker_parts.exe> -Out <dir>
 #
-# A brain must already listen on 127.0.0.1:8765 (any provider; the app only
-# shows its menus and forms here, it runs no request). The marker's real
+# A brain must already listen on 127.0.0.1:8765 (the fake provider: the one
+# request typed here runs in dry run, which never acts). The marker's real
 # windows are left out of every screen capture on purpose (the model never
 # sees them), so its pixels come from marker_parts.exe, the app's own drawing
 # code, laid over a capture of the same spot.
@@ -58,7 +59,7 @@ public static class W {
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
 $WM_APP = 0x8000; $WM_TRAY = $WM_APP + 1; $WM_CLOSE = 0x0010; $WM_SETTEXT = 0x000C
-$WM_CONTEXTMENU = 0x007B; $NIN_SELECT = 0x0400; $ID_ASK_TEXT = 101
+$WM_CONTEXTMENU = 0x007B; $NIN_SELECT = 0x0400
 $WM_KEYDOWN = 0x0100; $VK_DOWN = 0x28; $VK_RETURN = 0x0D
 
 function Wait-Window([string]$cls, [string]$title, [int]$seconds = 20) {
@@ -130,29 +131,35 @@ try {
         Start-Sleep -Milliseconds 150
     }
     [void][W]::PostMessageW($menu, $WM_KEYDOWN, [IntPtr]$VK_RETURN, [IntPtr]::Zero)
-    $form = Wait-Window 'FreefallForm' 'Freefall Settings'
-    [void][W]::SetWindowPos($form, [IntPtr]::Zero, 120, 80, 0, 0, 0x0015)  # NOSIZE | NOZORDER | NOACTIVATE
-    [void][W]::SetForegroundWindow($form)
-    Start-Sleep -Milliseconds 800
-    $c = New-Object W+RECT; [void][W]::GetClientRect($form, [ref]$c)
-    Write-Host "settings client area: $($c.R) x $($c.B) (want 480 x 446 at 96 dpi)"
-    Save-Window $form 'settings'
-    [void][W]::PostMessageW($form, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 500
+    # The panel (WebView2) opens on its Settings view; the plain form only
+    # when WebView2 is missing.
+    $panel = Wait-Window 'FreefallPanel' ''
+    [void][W]::SetForegroundWindow($panel)
+    Start-Sleep -Milliseconds 1500
+    Save-Window $panel 'settings'
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')   # back to the main view
+    Start-Sleep -Milliseconds 300
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')   # and away
+    Start-Sleep -Milliseconds 700
 
-    # Ask, as a left click on the icon opens it, with a request typed in
-    # (closed, never sent).
+    # The panel as a left click on the icon opens it, with a request typed in.
     [void][W]::PostMessageW($main, $WM_TRAY, [IntPtr]$at, [IntPtr]$NIN_SELECT)
-    $form = Wait-Window 'FreefallForm' 'Ask Freefall'
-    [void][W]::SetWindowPos($form, [IntPtr]::Zero, 120, 80, 0, 0, 0x0015)  # NOSIZE | NOZORDER | NOACTIVATE
-    [void][W]::SendMessageW([W]::GetDlgItem($form, $ID_ASK_TEXT), $WM_SETTEXT, [IntPtr]::Zero, 'Add coffee to my shopping list')
-    [void][W]::SetForegroundWindow($form)
-    Start-Sleep -Milliseconds 800
-    Save-Window $form 'ask'
-    [void][W]::PostMessageW($form, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+    $panel = Wait-Window 'FreefallPanel' ''
+    [void][W]::SetForegroundWindow($panel)
+    Start-Sleep -Milliseconds 1000
+    [System.Windows.Forms.SendKeys]::SendWait('Add coffee to my shopping list')
+    Start-Sleep -Milliseconds 600
+    Save-Window $panel 'panel'
+
+    # Sent: a dry run with the fake brain, its steps on the panel's card.
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Seconds 6
+    $panel = Wait-Window 'FreefallPanel' '' 2
+    Save-Window $panel 'panel-task'
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
     Start-Sleep -Milliseconds 500
 
-    # The marker over a small window of this script's own, on the button
+    # The companion over a small window of this script's own, on the button
     # Freefall is about to press: dry run (would click), then acting.
     $f = New-Object System.Windows.Forms.Form
     $f.Text = 'Shopping list'; $f.StartPosition = 'Manual'; $f.TopMost = $true
