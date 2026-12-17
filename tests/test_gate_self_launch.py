@@ -178,4 +178,6 @@ def test_the_rule_stays_fast_at_the_type_cap(unit):
         t0 = time.perf_counter()
         starts_freefall_agent(text)
         best = min(best, time.perf_counter() - t0)
-    assert best < 0.015, (unit, best)  # about 2 ms here
+    # About 2 ms on a quiet machine; shared CI runners under the parallel
+    # suite reach 15 ms. The regression this guards was 2.4 s.
+    assert best < 0.05, (unit, best)

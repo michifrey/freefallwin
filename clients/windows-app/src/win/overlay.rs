@@ -15,6 +15,23 @@ use windows::core::w;
 
 use crate::overlay;
 
+/// Which of the marker's windows a part goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    Ring,
+    End,
+    Label,
+}
+
+/// One drawn piece of the marker: premultiplied BGRA, top row first,
+/// `size.0`×`size.1` pixels with the top left corner at `at`.
+pub struct Part {
+    pub which: Which,
+    pub at: (i32, i32),
+    pub size: (i32, i32),
+    pub pixels: Vec<u8>,
+}
+
 pub struct Overlay {
     ring: HWND,
     end: HWND,
@@ -130,25 +147,54 @@ impl Overlay {
         ((v as f32) * self.scale).round().max(1.0) as u32
     }
 
-    pub fn show(&self, mark: &ActionMark) {
+    /// What the marker draws for `mark`, in screen pixels: the ring, the
+    /// drag's end ring, the label. `show` puts these on screen; a screenshot
+    /// can lay them over a capture, which leaves the real windows out.
+    pub fn parts(&self, mark: &ActionMark) -> Vec<Part> {
+        let mut parts = Vec::new();
         let rgb = overlay::color(mark.planned_only);
         let size = self.px(overlay::RING);
-        let ring = overlay::ring_pixels(size, rgb);
         let at = overlay::centred(mark.x, mark.y, size);
-        put(self.ring, at, (size as i32, size as i32), &ring);
-        match mark.to {
-            Some((x, y)) => {
-                let end = self.px(overlay::END_RING);
-                let pixels = overlay::ring_pixels(end, rgb);
-                put(self.end, overlay::centred(x, y, end), (end as i32, end as i32), &pixels);
-            }
-            None => hide(self.end),
+        parts.push(Part {
+            which: Which::Ring,
+            at,
+            size: (size as i32, size as i32),
+            pixels: overlay::ring_pixels(size, rgb),
+        });
+        if let Some((x, y)) = mark.to {
+            let end = self.px(overlay::END_RING);
+            parts.push(Part {
+                which: Which::End,
+                at: overlay::centred(x, y, end),
+                size: (end as i32, end as i32),
+                pixels: overlay::ring_pixels(end, rgb),
+            });
         }
         let text = overlay::label(mark);
         if let Some((w, h, pixels)) = self.text_pixels(&text, rgb) {
             let x = (mark.x - w as f64 / 2.0).round() as i32;
             let y = at.1 + size as i32 + self.px(4) as i32;
-            put(self.label, (x, y), (w, h), &pixels);
+            parts.push(Part {
+                which: Which::Label,
+                at: (x, y),
+                size: (w, h),
+                pixels,
+            });
+        }
+        parts
+    }
+
+    pub fn show(&self, mark: &ActionMark) {
+        if mark.to.is_none() {
+            hide(self.end);
+        }
+        for p in self.parts(mark) {
+            let hwnd = match p.which {
+                Which::Ring => self.ring,
+                Which::End => self.end,
+                Which::Label => self.label,
+            };
+            put(hwnd, p.at, p.size, &p.pixels);
         }
     }
 

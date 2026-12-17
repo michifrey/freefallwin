@@ -96,18 +96,21 @@ impl Look {
         // SAFETY: plain window creation; the class is registered by the app.
         unsafe {
             let style = WS_CAPTION | WS_SYSMENU;
+            // The same styles here and below, or the frame eats into the
+            // client area and the right-hand column is cut off.
+            let ex = WS_EX_TOPMOST | WS_EX_DLGMODALFRAME;
             let mut rect = windows::Win32::Foundation::RECT {
                 left: 0,
                 top: 0,
                 right: self.px(w),
                 bottom: self.px(h),
             };
-            let _ = AdjustWindowRectEx(&mut rect, style, false, WS_EX_TOPMOST);
+            let _ = AdjustWindowRectEx(&mut rect, style, false, ex);
             let (ww, wh) = (rect.right - rect.left, rect.bottom - rect.top);
             let x = (GetSystemMetrics(SM_CXSCREEN) - ww) / 2;
             let y = (GetSystemMetrics(SM_CYSCREEN) - wh) / 3;
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_DLGMODALFRAME,
+                ex,
                 class,
                 PCWSTR(title.as_ptr()),
                 style,

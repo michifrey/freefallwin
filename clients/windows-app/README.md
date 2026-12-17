@@ -4,6 +4,25 @@
 is a tray app around the Windows client (`../windows`) and the bundled
 brain, and it uses the same session, modes, safety gate and Esc-twice stop.
 
+<p>
+  <img src="../../assets/windows/windows-tray-menu.png" alt="The tray menu: Ask Freefall, the modes Dry run, Guide and Background, Show where Freefall acts, Settings, Open log, Restart brain, Quit Freefall." width="300">
+  <img src="../../assets/windows/windows-ask.png" alt="The Ask Freefall box with a typed request, the current mode and the reminder that Esc twice stops it." width="420">
+</p>
+<p>
+  <img src="../../assets/windows/windows-marker-dry.png" alt="In dry run, a blue ring labelled would click sits on the Add to list button Freefall is about to press." width="360">
+  <img src="../../assets/windows/windows-marker-act.png" alt="When Freefall acts, the same ring is amber and labelled click." width="360">
+</p>
+<p>
+  <img src="../../assets/windows/windows-settings.png" alt="Settings: provider, model, API key, private app, spoken language and the two shortcuts." width="360">
+</p>
+
+Screenshots from a real Windows desktop (a GitHub Actions runner, 96 dpi).
+The marker's own windows are left out of every screen capture on purpose, so
+in the two marker shots its pixels, drawn by the app's own code, are laid
+over a capture of the same spot. To take them again, run the *Windows
+screenshots* workflow (`.github/workflows/screenshots.yml`,
+[scripts/screenshots.ps1](scripts/screenshots.ps1)).
+
 | What | How |
 |---|---|
 | Push to talk | Hold **Ctrl+Space**, speak, let go. The tray icon turns red while the microphone records (waveIn, PCM16 24 kHz mono, at most 60 s). The brain transcribes it and runs the task. |
@@ -31,8 +50,10 @@ cargo build --release --manifest-path clients/Cargo.toml -p freefall-windows-app
 Settings, shortcuts, providers and keys, the brain command, the state
 machine, the notification text, the icon and the log are OS-neutral and
 unit-tested. The `win` module (tray, forms, marker windows, microphone, Credential
-Manager, global shortcuts) compiles on Windows only and has not run on a real
-desktop in this fork yet: please report what you find.
+Manager, global shortcuts) compiles on Windows only. The tray menu, the
+forms and the marker's drawing have run on a real desktop (the screenshots
+above); push to talk, the Credential Manager and a full request from the
+tray have not yet: please report what you find.
 
 The MSI (`../windows/packaging/build-msi.ps1`) puts `freefall-app.exe` in
 `bin\` and makes it the Start menu entry **Freefall**; the console launcher
