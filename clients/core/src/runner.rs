@@ -27,6 +27,9 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    /// A push to talk recording (PCM16 24 kHz mono) sent instead of `text`.
+    /// Only the desktop app sets it; the command line has no microphone.
+    pub audio: Option<Vec<u8>>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -37,6 +40,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        audio: None,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -167,7 +171,7 @@ pub fn run_with_output(
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
-    if a.text.is_some() && a.seconds == 0 {
+    if (a.text.is_some() || a.audio.is_some()) && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
     let mut cfg = ClientConfig::new(client_name);
@@ -204,15 +208,20 @@ pub fn run_with_output(
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
     }
-    let outcome = match &a.text {
-        None => {
-            output("no --text: connection check only".into());
-            Ok(())
+    let outcome = match (&a.text, &a.audio) {
+        (_, Some(pcm)) => {
+            c.send_audio(pcm)?;
+            let start = Instant::now();
+            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
         }
-        Some(text) => {
+        (Some(text), None) => {
             c.send_text(text)?;
             let start = Instant::now();
             wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+        }
+        (None, None) => {
+            output("no --text: connection check only".into());
+            Ok(())
         }
     };
     // Exit: let go of anything the agent still holds (the Drop does it too,
@@ -289,12 +298,16 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
-        if let Some(BrainEvent::TaskUpdated(t)) = event {
-            match t.state.as_str() {
+        match event {
+            Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
                 "done" => return Ok(()),
                 "stopped" => return Err("task stopped".into()),
                 _ => {}
-            }
+            },
+            // Push to talk that never became a task (nothing heard, speech
+            // to text failed, still busy): no task.updated will follow.
+            Some(BrainEvent::Error(e)) if e.code.starts_with("audio") => return Err(e.message),
+            _ => {}
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();

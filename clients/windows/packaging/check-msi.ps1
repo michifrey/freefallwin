@@ -7,7 +7,8 @@
   installs the MSI silently and checks:
   - Apps and features lists Freefall (an uninstall entry named Freefall, with
     its version and the uninstall command);
-  - the Start menu entry "Freefall" points at freefall.cmd in the install folder;
+  - the Start menu entry "Freefall" points at bin\freefall-app.exe and
+    "Freefall (command line)" at freefall.cmd in the install folder;
   - the installed files are there, and the installed brain imports, with the
     parts of pywin32 that mcp uses;
   - bin\ is on the machine PATH, and freefall-brain.cmd and freefall-windows.exe
@@ -65,7 +66,7 @@ if ($Entry.Publisher -ne "Freefall") { throw "Apps and features: publisher '$($E
 if (-not ($Entry.UninstallString -match "MsiExec\.exe")) { throw "Apps and features: no uninstall command ($($Entry.UninstallString))" }
 Write-Host "Apps and features: $($Entry.DisplayName) $($Entry.DisplayVersion)"
 
-foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "brain\python\python.exe", "LICENSE.txt")) {
+foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd", "bin\freefall-windows.exe", "bin\freefall-app.exe", "brain\python\python.exe", "LICENSE.txt")) {
   if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $f))) { throw "missing after install: $f" }
 }
 
@@ -107,9 +108,15 @@ if ($Launcher -match "[^\r]`n") { throw "freefall.cmd was installed with LF-only
 
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
-$Want = Join-Path $InstallDir "freefall.cmd"
+$Want = Join-Path $InstallDir "bin\freefall-app.exe"
 if ($Link.TargetPath -ne $Want) { throw "the Start menu entry points at '$($Link.TargetPath)', expected '$Want'" }
 Write-Host "Start menu: Freefall -> $($Link.TargetPath)"
+$ConsoleShortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Freefall (command line).lnk"
+if (-not (Test-Path -LiteralPath $ConsoleShortcut)) { throw "no Start menu entry at $ConsoleShortcut" }
+$Console = (New-Object -ComObject WScript.Shell).CreateShortcut($ConsoleShortcut)
+$Want = Join-Path $InstallDir "freefall.cmd"
+if ($Console.TargetPath -ne $Want) { throw "the command line entry points at '$($Console.TargetPath)', expected '$Want'" }
+Write-Host "Start menu: Freefall (command line) -> $($Console.TargetPath)"
 
 $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
@@ -119,6 +126,7 @@ Write-Host "uninstall"
 Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")
 if (Get-AppsEntry) { throw "Apps and features still lists Freefall after uninstall" }
 if (Test-Path -LiteralPath $Shortcut) { throw "the Start menu entry is still there after uninstall" }
+if (Test-Path -LiteralPath $ConsoleShortcut) { throw "the command line Start menu entry is still there after uninstall" }
 if (Test-Path -LiteralPath $InstallDir) { throw "$InstallDir is still there after uninstall" }
 if ((Get-MachinePathEntries) -contains $BinDir) { throw "machine PATH still has $BinDir after uninstall" }
 Write-Host "install check: PASS"

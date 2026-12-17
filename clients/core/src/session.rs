@@ -50,6 +50,8 @@ impl ClientConfig {
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
 const KEEP_FRAMES: usize = 16;
+/// Push to talk audio per media frame: 100 ms of PCM16 at 24 kHz mono.
+pub const AUDIO_CHUNK_BYTES: usize = 4800;
 const KEEP_TABLES: usize = 8;
 
 const POINTER_REFUSAL_HINT: &str =
@@ -91,6 +93,8 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    /// Sequence of push to talk audio frames, apart from screen frames.
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -128,6 +132,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -214,6 +219,22 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Send one push to talk recording: PCM16 little endian, 24 kHz mono, in
+    /// media frames of at most [`AUDIO_CHUNK_BYTES`], then `input.audio.end`.
+    /// The brain transcribes it and starts the task as if it was typed.
+    pub fn send_audio(&mut self, pcm16: &[u8]) -> Result<(), String> {
+        if pcm16.len() % 2 != 0 {
+            return Err("push to talk audio must be whole PCM16 samples".into());
+        }
+        for chunk in pcm16.chunks(AUDIO_CHUNK_BYTES) {
+            let seq = self.audio_seq;
+            self.audio_seq = self.audio_seq.wrapping_add(1);
+            self.t
+                .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq, chunk))?;
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -733,5 +754,35 @@ mod tests {
         assert_eq!(refusal_hint(&[]), None, "nothing to post");
         let mixed = [planned("click 1 1"), planned("press a")].concat();
         assert_eq!(refusal_hint(&mixed), None, "both families: no guess");
+    }
+
+    #[test]
+    fn push_to_talk_audio_goes_in_chunks_then_ends() {
+        use crate::fakes;
+        use crate::transport::{Incoming, Transport, mem_pair};
+        let (transport, mut brain) = mem_pair();
+        let mut c = Client::new(ClientConfig::new("test"), transport, fakes::backends(None).0);
+        let pcm = vec![0u8; AUDIO_CHUNK_BYTES * 2 + 10];
+        c.send_audio(&pcm).unwrap();
+        let mut sizes = Vec::new();
+        let mut seqs = Vec::new();
+        loop {
+            match brain.recv(Duration::from_millis(100)).unwrap() {
+                Some(Incoming::Binary(b)) => {
+                    let (kind, _, seq, payload) = media::decode(&b).unwrap();
+                    assert_eq!(kind, MediaKind::AudioIn);
+                    sizes.push(payload.len());
+                    seqs.push(seq);
+                }
+                Some(Incoming::Text(t)) => {
+                    assert!(t.contains(ev::INPUT_AUDIO_END), "{t}");
+                    break;
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(sizes, [AUDIO_CHUNK_BYTES, AUDIO_CHUNK_BYTES, 10]);
+        assert_eq!(seqs, [0, 1, 2]);
+        assert!(c.send_audio(&[0u8; 3]).is_err(), "half a sample");
     }
 }

@@ -1,0 +1,31 @@
+//! One request, on a worker thread: the real Windows backends and the
+//! Esc-twice monitor, through the same runner as `freefall-windows`.
+
+use freefall_client_core::runner::{self, FAKE_TARGET, RunHooks};
+use freefall_windows::win;
+
+use crate::settings::{Request, Settings};
+
+/// Run `request` to the end. Returns every line the run printed and how it ended.
+pub fn run(settings: &Settings, request: Request) -> (Vec<String>, Result<(), String>) {
+    let mut lines = Vec::new();
+    let result = run_inner(settings, request, &mut lines);
+    (lines, result)
+}
+
+fn run_inner(settings: &Settings, request: Request, lines: &mut Vec<String>) -> Result<(), String> {
+    let args = settings.args(request);
+    // COM for this thread (UI Automation); DPI awareness is already set.
+    win::init()?;
+    let target = args.private.as_deref().map(win::find_target).transpose()?;
+    let background = args.mode == freefall_client_core::protocol::Mode::Background;
+    let backends = win::backends(target, background)?;
+    let monitor = win::monitor::Monitor::start()?;
+    let hooks = RunHooks {
+        target: target.unwrap_or(FAKE_TARGET),
+        user_events: Box::new(move || monitor.drain()),
+    };
+    lines.push(freefall_windows::disclosure(&args));
+    runner::run_with_output(freefall_windows::CLIENT_NAME, &args, backends, hooks, |l| lines.push(l))
+        .map_err(freefall_windows::explain)
+}

@@ -1,0 +1,36 @@
+[package]
+name = "freefall-windows-app"
+description = "Freefall desktop app for Windows: tray icon, push to talk, settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "freefall-app"
+path = "src/main.rs"
+
+[dependencies]
+freefall-client-core.workspace = true
+freefall-windows.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# The same pinned projection as the Windows client (see ../windows/Cargo.toml).
+[target.'cfg(windows)'.dependencies.windows]
+version = "=0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_Security_Credentials",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
