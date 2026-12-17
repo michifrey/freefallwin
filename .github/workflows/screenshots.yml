@@ -51,9 +51,10 @@ jobs:
         run: |
           clients/windows-app/scripts/screenshots.ps1 -App clients/target/release/freefall-app.exe -Parts clients/target/release/examples/marker_parts.exe -Out shots
       - name: Print them as base64
+        if: always()
         shell: pwsh
         run: |
-          foreach ($f in Get-ChildItem shots -Filter *.png) {
+          foreach ($f in Get-ChildItem shots -Filter *.png -ErrorAction SilentlyContinue) {
             $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
             "SHOT-BEGIN $($f.Name)"
             for ($i = 0; $i -lt $b.Length; $i += 3000) { "SHOT " + $b.Substring($i, [Math]::Min(3000, $b.Length - $i)) }

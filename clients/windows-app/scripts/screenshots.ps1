@@ -56,8 +56,9 @@ public static class W {
 [void][W]::SetProcessDPIAware()
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
-$WM_APP = 0x8000; $WM_TRAY = $WM_APP + 1; $WM_COMMAND = 0x0111; $WM_CLOSE = 0x0010; $WM_SETTEXT = 0x000C
-$WM_CONTEXTMENU = 0x007B; $MENU_ASK = 1001; $MENU_SETTINGS = 1020; $ID_ASK_TEXT = 101
+$WM_APP = 0x8000; $WM_TRAY = $WM_APP + 1; $WM_CLOSE = 0x0010; $WM_SETTEXT = 0x000C
+$WM_CONTEXTMENU = 0x007B; $NIN_SELECT = 0x0400; $ID_ASK_TEXT = 101
+$WM_KEYDOWN = 0x0100; $VK_DOWN = 0x28; $VK_RETURN = 0x0D
 
 function Wait-Window([string]$cls, [string]$title, [int]$seconds = 20) {
     $until = (Get-Date).AddSeconds($seconds)
@@ -114,8 +115,20 @@ try {
     $main = Wait-Window 'FreefallApp' 'Freefall'
     Start-Sleep -Seconds 4   # the brain check and its notification
 
-    # Settings.
-    [void][W]::PostMessageW($main, $WM_COMMAND, [IntPtr]$MENU_SETTINGS, [IntPtr]::Zero)
+    # The tray menu, opened as a right click on the icon does.
+    $at = 600 + (500 -shl 16)
+    [void][W]::PostMessageW($main, $WM_TRAY, [IntPtr]$at, [IntPtr]$WM_CONTEXTMENU)
+    $menu = Wait-Window '#32768' ''
+    Start-Sleep -Milliseconds 800
+    Save-Window $menu 'tray-menu' 6
+
+    # Settings, chosen in that menu: the sixth item (Ask, three modes, the
+    # marker, Settings), keyed in as the menu's own loop reads them.
+    for ($i = 0; $i -lt 6; $i++) {
+        [void][W]::PostMessageW($menu, $WM_KEYDOWN, [IntPtr]$VK_DOWN, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 150
+    }
+    [void][W]::PostMessageW($menu, $WM_KEYDOWN, [IntPtr]$VK_RETURN, [IntPtr]::Zero)
     $form = Wait-Window 'FreefallForm' 'Freefall Settings'
     $r = [W]::Frame($form); [void][W]::MoveWindow($form, 120, 80, $r.R - $r.L, $r.B - $r.T, $true)
     [void][W]::SetForegroundWindow($form)
@@ -124,8 +137,9 @@ try {
     [void][W]::PostMessageW($form, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 500
 
-    # Ask, with a request typed in (closed, never sent).
-    [void][W]::PostMessageW($main, $WM_COMMAND, [IntPtr]$MENU_ASK, [IntPtr]::Zero)
+    # Ask, as a left click on the icon opens it, with a request typed in
+    # (closed, never sent).
+    [void][W]::PostMessageW($main, $WM_TRAY, [IntPtr]$at, [IntPtr]$NIN_SELECT)
     $form = Wait-Window 'FreefallForm' 'Ask Freefall'
     $r = [W]::Frame($form); [void][W]::MoveWindow($form, 120, 80, $r.R - $r.L, $r.B - $r.T, $true)
     [void][W]::SendMessageW([W]::GetDlgItem($form, $ID_ASK_TEXT), $WM_SETTEXT, [IntPtr]::Zero, 'Open Notepad and write a shopping list')
@@ -133,15 +147,6 @@ try {
     Start-Sleep -Milliseconds 800
     Save-Window $form 'ask'
     [void][W]::PostMessageW($form, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 500
-
-    # The tray menu, opened as a right click on the icon does.
-    $at = 600 + (500 -shl 16)
-    [void][W]::PostMessageW($main, $WM_TRAY, [IntPtr]$at, [IntPtr]$WM_CONTEXTMENU)
-    $menu = Wait-Window '#32768' ''
-    Start-Sleep -Milliseconds 800
-    Save-Window $menu 'tray-menu' 6
-    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
     Start-Sleep -Milliseconds 500
 
     # The marker over Notepad's File menu: dry run (would click), then acting.
