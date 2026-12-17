@@ -147,7 +147,7 @@ try {
     $panel = Wait-Window 'FreefallPanel' ''
     [void][W]::SetForegroundWindow($panel)
     Start-Sleep -Milliseconds 1000
-    [System.Windows.Forms.SendKeys]::SendWait('Add coffee to my shopping list')
+    [System.Windows.Forms.SendKeys]::SendWait('Add coffee to my list')
     Start-Sleep -Milliseconds 600
     Save-Window $panel 'panel'
 
@@ -164,7 +164,7 @@ try {
     $f = New-Object System.Windows.Forms.Form
     $f.Text = 'Shopping list'; $f.StartPosition = 'Manual'; $f.TopMost = $true
     $f.Location = New-Object System.Drawing.Point 160, 100
-    $f.ClientSize = New-Object System.Drawing.Size 520, 240
+    $f.ClientSize = New-Object System.Drawing.Size 640, 240
     $f.Font = New-Object System.Drawing.Font 'Segoe UI', 10
     $list = New-Object System.Windows.Forms.ListBox
     $list.Location = New-Object System.Drawing.Point 16, 16; $list.Size = New-Object System.Drawing.Size 300, 208

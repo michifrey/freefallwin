@@ -24,11 +24,11 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
-**Windows desktop app (this fork).** `freefall-app.exe` adds what the Windows preview was missing next to the macOS app: a tray icon, push to talk (hold Ctrl+Space), a box to type requests (Ctrl+Shift+Space), modes in the tray menu, Settings for the model and its key (kept in the Windows Credential Manager), and a marker that shows where Freefall is about to click (blue *would click* in dry run, amber *click* when it acts; the model never sees it). It starts the bundled brain itself. The MSI makes it the Start menu entry **Freefall**. See [clients/windows-app/README.md](clients/windows-app/README.md).
+**Windows desktop app (this fork).** `freefall-app.exe` adds what the Windows preview was missing next to the macOS app, in the same look: the orange Drop in the tray, and a panel by the tray (WebView2) with push to talk (hold Ctrl+Space or the microphone button), a field to type requests, the modes, the running request's steps with a Stop button, and Settings for the model and its key (kept in the Windows Credential Manager). Before each action the Drop flies to the spot Freefall is about to click (*Would click* in dry run, *Click* when it acts; the model never sees it). It starts the bundled brain itself. The MSI makes it the Start menu entry **Freefall**. See [clients/windows-app/README.md](clients/windows-app/README.md).
 
 <p>
-  <img src="assets/windows/windows-tray-menu.png" alt="Freefall's tray menu on Windows: Ask Freefall, the modes, Show where Freefall acts, Settings, Open log, Restart brain, Quit." width="280">
-  <img src="assets/windows/windows-marker-dry.png" alt="On Windows in dry run, a blue ring labelled would click marks the button Freefall is about to press." width="380">
+  <img src="assets/windows/windows-panel.png" alt="Freefall's panel on Windows: the Drop and status, a request field with a microphone button, the modes and the switch Show where Freefall acts." width="280">
+  <img src="assets/windows/windows-marker-dry.png" alt="On Windows in dry run, the orange Drop points at the button Freefall is about to press, labelled Would click." width="380">
 </p>
 
 <p>
