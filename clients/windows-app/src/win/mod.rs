@@ -95,6 +95,8 @@ struct App {
     /// When the panel last went away because another window took over: a
     /// click on the tray icon then closes it rather than opening it again.
     panel_hidden_at: Option<Instant>,
+    /// Asked for while WebView2 was still loading: opened once the page is.
+    panel_wanted: Option<&'static str>,
     /// The request on the panel's card, and when it started.
     task: Option<ui::Task>,
     task_started: Instant,
@@ -266,6 +268,7 @@ unsafe fn start() -> Result<(), String> {
             settings_form: None,
             panel,
             panel_hidden_at: None,
+            panel_wanted: None,
             task: None,
             task_started: Instant::now(),
             note: None,
@@ -341,13 +344,20 @@ impl App {
         self.post_view(serde_json::json!({}));
     }
 
+    /// The panel can be used (it may still be loading); false means the
+    /// plain forms.
     fn panel_ready(&self) -> bool {
-        self.panel.ready()
+        self.panel.failed().is_none()
     }
 
-    /// Open the panel on `open` ("main" or "settings").
-    fn open_panel(&mut self, open: &str) {
+    /// Open the panel on `open` ("main" or "settings"), now or as soon as
+    /// its page has loaded.
+    fn open_panel(&mut self, open: &'static str) {
         self.panel_hidden_at = None;
+        if !self.panel.ready() || !self.panel.page_loaded() {
+            self.panel_wanted = Some(open);
+            return;
+        }
         self.post_view(serde_json::json!({ "open": open, "focus": open == "main" }));
         self.panel.show();
     }
@@ -389,6 +399,18 @@ impl App {
                 Err(e) => self.log.write(&applog::stamp(), &[e]),
             }
         }
+        // WebView2 failed while a click waited for it: the plain forms.
+        if let Some(e) = self.panel.failed().map(str::to_string)
+            && let Some(open) = self.panel_wanted.take()
+        {
+            self.log
+                .write(&applog::stamp(), &[format!("panel: {e}; using the plain forms")]);
+            if open == "settings" {
+                self.open_settings();
+            } else {
+                self.on_ask();
+            }
+        }
         quit
     }
 
@@ -398,6 +420,9 @@ impl App {
             F::Ready => {
                 self.panel.page_ready();
                 self.push_view();
+                if let Some(open) = self.panel_wanted.take() {
+                    self.open_panel(open);
+                }
             }
             F::Ask { text } => {
                 let text = text.trim().to_string();

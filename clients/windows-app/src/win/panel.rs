@@ -274,6 +274,11 @@ impl Panel {
         Ok(())
     }
 
+    /// The page has said it is ready.
+    pub fn page_loaded(&self) -> bool {
+        self.page_ready
+    }
+
     /// The page loaded and listens: send it what it missed.
     pub fn page_ready(&mut self) {
         self.page_ready = true;
