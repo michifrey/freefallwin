@@ -13,6 +13,7 @@ brain, and it uses the same session, modes, safety gate and Esc-twice stop.
 | Model and key | Settings: pick a provider, edit `vendor:model`, paste the key. Keys go to the **Windows Credential Manager** (`Freefall/<ENV NAME>`, this user, this computer) and reach only the brain the app starts, as its environment. Keys exported in your own environment are not passed on. |
 | Brain | Started once at launch from the install (`brain\python`), restarted when you save new model settings (*Restart brain* in the menu does it by hand). A brain that already listens on the port is used as it is. It stops when the app quits. |
 | Stop | Esc twice stops everything, in every mode. |
+| Where it acts | Before each click, scroll or drag a ring appears at the spot (a smaller one where a drag ends) with a label: blue *would click* in dry run, amber *click* when it acts. It is click-through, never takes focus, and Windows leaves it out of screen capture, so the model never sees it. Freefall waits a moment so the ring is on screen before the input goes out. Tray menu: *Show where Freefall acts*. |
 | Status | Tray icon colour: grey (starting), blue (ready), red (listening), amber (working). The result of each request shows as a notification; details go to `%LOCALAPPDATA%\Freefall\app.log` (*Open log*). |
 | Settings file | `%APPDATA%\Freefall\settings.json` (no keys in it). |
 
@@ -29,8 +30,8 @@ cargo build --release --manifest-path clients/Cargo.toml -p freefall-windows-app
 
 Settings, shortcuts, providers and keys, the brain command, the state
 machine, the notification text, the icon and the log are OS-neutral and
-unit-tested. The `win` module (tray, forms, microphone, Credential Manager,
-global shortcuts) compiles on Windows only and has not run on a real
+unit-tested. The `win` module (tray, forms, marker windows, microphone, Credential
+Manager, global shortcuts) compiles on Windows only and has not run on a real
 desktop in this fork yet: please report what you find.
 
 The MSI (`../windows/packaging/build-msi.ps1`) puts `freefall-app.exe` in
@@ -39,8 +40,8 @@ stays as **Freefall (command line)**.
 
 ## Not there yet
 
-- The on-screen companion that shows where Freefall is about to act, and
-  Guide's pointing and drawing (Guide answers in the notification).
+- Guide's pointing and drawing (Guide answers in the notification), and an
+  animated companion that flies to the spot as on macOS.
 - Asking you before a risky step: like the command line client, the app
   answers every confirmation with no, so sending, deleting and paying never
   happen.
