@@ -1,16 +1,19 @@
 //! The Windows side of the app: one UI thread with a hidden window that owns
-//! the tray icon, the global shortcuts and the two forms. The brain starts,
-//! and each request runs, on worker threads that post back when done.
+//! the tray icon, the global shortcuts and the panel (a page in WebView2;
+//! plain forms when WebView2 is missing). The brain starts, and each
+//! request runs, on worker threads that post back when done.
 
 pub mod cred;
 pub mod forms;
 pub mod mic;
 pub mod overlay;
+pub mod panel;
 pub mod task;
 pub mod tray;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,6 +21,7 @@ use freefall_client_core::session::ActionMark;
 use freefall_windows::brain::{self, StartedBrain};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, HBRUSH};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -31,6 +35,7 @@ use windows::core::{PCWSTR, w};
 use crate::applog::{self, AppLog};
 use crate::hotkey::Hotkey;
 use crate::launch;
+use crate::panel as ui;
 use crate::providers::PROVIDERS;
 use crate::report;
 use crate::settings::{self, AppMode, Request, Settings};
@@ -48,6 +53,7 @@ const HOTKEY_TALK: i32 = 1;
 const HOTKEY_ASK: i32 = 2;
 const TIMER_TALK: usize = 1;
 const TIMER_MARK: usize = 2;
+const TIMER_FLY: usize = 3;
 /// Shorter than this is a tap, not speech.
 const MIN_TALK: Duration = Duration::from_millis(300);
 /// The brain transcribes at most 60 s at a time.
@@ -85,6 +91,21 @@ struct App {
     talk: Hotkey,
     ask_form: Option<HWND>,
     settings_form: Option<HWND>,
+    panel: panel::Panel,
+    /// When the panel last went away because another window took over: a
+    /// click on the tray icon then closes it rather than opening it again.
+    panel_hidden_at: Option<Instant>,
+    /// Asked for while WebView2 was still loading: opened once the page is.
+    panel_wanted: Option<&'static str>,
+    /// The request on the panel's card, and when it started.
+    task: Option<ui::Task>,
+    task_started: Instant,
+    /// A line for the panel's banner (text, is an error).
+    note: Option<(String, bool)>,
+    /// The panel's microphone button is held.
+    panel_talk: bool,
+    /// Set by the panel's Stop button; the running request reads it.
+    stop: Arc<AtomicBool>,
     shared: Arc<Mutex<Shared>>,
     generation: u64,
     taskbar_created: u32,
@@ -117,6 +138,8 @@ pub fn run() -> i32 {
     // SAFETY: process-wide setup before any window exists.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // WebView2 needs a single-threaded COM apartment on the UI thread.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         // One app per user session: a second start says where the first one is.
         let _mutex = CreateMutexW(None, true, w!("Local\\Freefall.App"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -163,13 +186,19 @@ unsafe fn start() -> Result<(), String> {
     unsafe {
         let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
         let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
-        for (name, brush) in [
-            (w!("FreefallApp"), HBRUSH::default()),
-            (w!("FreefallForm"), HBRUSH((COLOR_BTNFACE.0 + 1) as isize as *mut _)),
-            (w!("FreefallMark"), HBRUSH::default()),
+        for (name, brush, style) in [
+            (w!("FreefallApp"), HBRUSH::default(), WNDCLASS_STYLES(0)),
+            (
+                w!("FreefallForm"),
+                HBRUSH((COLOR_BTNFACE.0 + 1) as isize as *mut _),
+                WNDCLASS_STYLES(0),
+            ),
+            (w!("FreefallMark"), HBRUSH::default(), WNDCLASS_STYLES(0)),
+            (w!("FreefallPanel"), HBRUSH::default(), CS_DROPSHADOW),
         ] {
             let class = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style,
                 lpfnWndProc: Some(wndproc),
                 hInstance: instance.into(),
                 hCursor: cursor,
@@ -199,7 +228,16 @@ unsafe fn start() -> Result<(), String> {
 
         let env = |k: &str| std::env::var(k).ok();
         let settings_path = settings::app_dir("APPDATA", env).map(|d| d.join("settings.json"));
-        let log = AppLog::new(settings::app_dir("LOCALAPPDATA", env).map(|d| d.join("app.log")));
+        let local = settings::app_dir("LOCALAPPDATA", env);
+        let log = AppLog::new(local.as_ref().map(|d| d.join("app.log")));
+        let panel = panel::Panel::create(
+            hwnd,
+            w!("FreefallPanel"),
+            local.as_ref().map(|d| d.join("WebView2")).as_deref(),
+        );
+        if let Some(e) = panel.failed() {
+            log.write(&applog::stamp(), &[format!("panel: {e}; using the plain forms")]);
+        }
         let (mut s, problem) = settings_path.as_deref().map(Settings::load).unwrap_or_else(|| {
             (
                 Settings::default(),
@@ -228,6 +266,14 @@ unsafe fn start() -> Result<(), String> {
             recording: None,
             ask_form: None,
             settings_form: None,
+            panel,
+            panel_hidden_at: None,
+            panel_wanted: None,
+            task: None,
+            task_started: Instant::now(),
+            note: None,
+            panel_talk: false,
+            stop: Arc::new(AtomicBool::new(false)),
             shared: Arc::new(Mutex::new(Shared::default())),
             generation: 0,
             taskbar_created,
@@ -260,6 +306,188 @@ impl App {
     fn set_phase(&mut self, phase: Phase) {
         self.phase = phase;
         self.tray.show(phase, &self.tip());
+        self.push_view();
+    }
+
+    /// What the panel shows now.
+    fn view(&self) -> ui::View {
+        let key = |k: &str| Hotkey::parse(k).map(|h| h.display()).unwrap_or_default();
+        let elapsed = match &self.task {
+            Some(t) if t.running => self.task_started.elapsed().as_secs_f64(),
+            _ => 0.0,
+        };
+        ui::view(&ui::Facts {
+            phase: self.phase,
+            settings: &self.settings,
+            talk_key: key(&self.settings.talk_hotkey),
+            ask_key: key(&self.settings.ask_hotkey),
+            task: self.task.as_ref(),
+            elapsed,
+            note: self.note.as_ref().map(|(n, e)| (n.as_str(), *e)),
+            key_saved: &|env| cred::load(env).is_some(),
+        })
+    }
+
+    /// Send the panel a message with the current view and `extra` fields.
+    fn post_view(&mut self, extra: serde_json::Value) {
+        if self.panel.failed().is_some() {
+            return;
+        }
+        let mut msg = serde_json::json!({ "view": self.view() });
+        if let (Some(m), serde_json::Value::Object(extra)) = (msg.as_object_mut(), extra) {
+            m.extend(extra);
+        }
+        self.panel.post(&msg.to_string());
+    }
+
+    fn push_view(&mut self) {
+        self.post_view(serde_json::json!({}));
+    }
+
+    /// The panel can be used (it may still be loading); false means the
+    /// plain forms.
+    fn panel_ready(&self) -> bool {
+        self.panel.failed().is_none()
+    }
+
+    /// Open the panel on `open` ("main" or "settings"), now or as soon as
+    /// its page has loaded.
+    fn open_panel(&mut self, open: &'static str) {
+        self.panel_hidden_at = None;
+        if !self.panel.ready() || !self.panel.page_loaded() {
+            self.panel_wanted = Some(open);
+            return;
+        }
+        self.post_view(serde_json::json!({ "open": open, "focus": open == "main" }));
+        self.panel.show();
+    }
+
+    /// A click on the tray icon: open the panel, or put it away.
+    fn toggle_panel(&mut self) {
+        if !self.panel_ready() {
+            self.on_ask();
+            return;
+        }
+        let just_hidden = self
+            .panel_hidden_at
+            .take()
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(400));
+        if self.panel.visible() || just_hidden {
+            self.panel.hide();
+        } else {
+            self.open_panel("main");
+        }
+    }
+
+    /// The panel lost to another window: put it away.
+    fn on_panel_inactive(&mut self) {
+        if self.panel.visible() {
+            self.panel_hidden_at = Some(Instant::now());
+            self.panel.hide();
+        }
+    }
+
+    /// What WebView2 and the page queued. True when the page asked to quit.
+    fn on_panel(&mut self) -> bool {
+        let mut quit = false;
+        for e in panel::drain() {
+            let Some(json) = self.panel.on_event(e) else {
+                continue;
+            };
+            match ui::parse(&json) {
+                Ok(m) => quit |= self.on_page(m),
+                Err(e) => self.log.write(&applog::stamp(), &[e]),
+            }
+        }
+        // WebView2 failed while a click waited for it: the plain forms.
+        if let Some(e) = self.panel.failed().map(str::to_string)
+            && let Some(open) = self.panel_wanted.take()
+        {
+            self.log
+                .write(&applog::stamp(), &[format!("panel: {e}; using the plain forms")]);
+            if open == "settings" {
+                self.open_settings();
+            } else {
+                self.on_ask();
+            }
+        }
+        quit
+    }
+
+    fn on_page(&mut self, m: ui::FromPage) -> bool {
+        use ui::FromPage as F;
+        match m {
+            F::Ready => {
+                self.panel.page_ready();
+                self.push_view();
+                if let Some(open) = self.panel_wanted.take() {
+                    self.open_panel(open);
+                }
+            }
+            F::Ask { text } => {
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                } else if self.phase == Phase::Idle {
+                    self.run(Request::Text(text));
+                } else {
+                    self.say_busy();
+                }
+            }
+            F::TalkDown => {
+                self.panel_talk = true;
+                self.on_talk_pressed();
+            }
+            F::TalkUp => self.panel_talk = false,
+            F::Stop => {
+                if self.phase == Phase::Working {
+                    self.stop.store(true, Ordering::SeqCst);
+                }
+            }
+            F::Mode { mode } => self.set_mode(mode),
+            F::Overlay { on } => {
+                if on != self.settings.show_overlay {
+                    self.toggle_overlay();
+                }
+            }
+            F::Save { form } => match self.save_form(&form) {
+                Ok(()) => self.post_view(serde_json::json!({ "open": "main" })),
+                Err(e) => self.post_view(serde_json::json!({ "error": e })),
+            },
+            F::ForgetKey { provider } => {
+                if let Some(p) = PROVIDERS.get(provider)
+                    && let Some(env) = p.key_env
+                {
+                    let status = match cred::delete(env) {
+                        Ok(()) => format!("The {} key was removed. Save to restart the brain.", p.name),
+                        Err(e) => e,
+                    };
+                    self.post_view(serde_json::json!({ "saved_key": true, "error": status }));
+                }
+            }
+            F::OpenLog => self.open_log(),
+            F::RestartBrain => match self.phase {
+                Phase::Idle | Phase::Starting => self.start_brain(),
+                _ => self.say_busy(),
+            },
+            F::Quit => return true,
+            F::Hide => self.panel.hide(),
+            F::Height { px } => self.panel.set_height(px),
+        }
+        false
+    }
+
+    /// The panel's Settings view was saved.
+    fn save_form(&mut self, form: &ui::SettingsForm) -> Result<(), String> {
+        let (s, key) = ui::apply_form(&self.settings, form)?;
+        let key_changed = key.is_some();
+        if let Some((env, key)) = key {
+            cred::save(env, &key)?;
+        }
+        if let Some(path) = &self.settings_path {
+            s.save(path)?;
+        }
+        self.adopt(s, key_changed);
+        Ok(())
     }
 
     fn input(&mut self, input: Input) -> Effect {
@@ -340,6 +568,7 @@ impl App {
         let stamp = applog::stamp();
         match result {
             Ok(notes) => {
+                self.note = None;
                 self.log
                     .write(&stamp, &notes.iter().map(|n| format!("brain: {n}")).collect::<Vec<_>>());
                 if let Some(first) = notes.first() {
@@ -348,6 +577,7 @@ impl App {
             }
             Err(e) => {
                 self.log.write(&stamp, &[format!("brain: {e}")]);
+                self.note = Some((report::clip(&e, report::BODY_CHARS), true));
                 self.tray
                     .notify("Freefall: no brain", &report::clip(&e, report::BODY_CHARS), true);
             }
@@ -387,7 +617,7 @@ impl App {
             return;
         };
         // SAFETY: plain key state query.
-        let held = unsafe { GetAsyncKeyState(self.talk.vk as i32) } < 0;
+        let held = self.panel_talk || unsafe { GetAsyncKeyState(self.talk.vk as i32) } < 0;
         if held && started.elapsed() < MAX_TALK {
             return;
         }
@@ -429,6 +659,7 @@ impl App {
 
     fn on_ask(&mut self) {
         match self.input(Input::AskPressed) {
+            Effect::ShowAskBox if self.panel_ready() => self.open_panel("main"),
             Effect::ShowAskBox => {
                 if self.ask_form.is_none() {
                     let hint = format!(
@@ -454,24 +685,36 @@ impl App {
             Request::Audio(a) => format!("request: push to talk, {:.1} s", a.len() as f64 / 48_000.0),
         };
         self.log.write(&applog::stamp(), &[what]);
+        self.task = Some(ui::Task::start(&match &request {
+            Request::Text(t) => t.clone(),
+            Request::Audio(_) => "Voice request".to_string(),
+        }));
+        self.task_started = Instant::now();
+        self.note = None;
+        self.stop.store(false, Ordering::SeqCst);
+        let stop = self.stop.clone();
+        self.push_view();
         let settings = self.settings.clone();
         let shared = self.shared.clone();
         let hwnd = self.hwnd.0 as isize;
         let marks = self.shared.clone();
         std::thread::spawn(move || {
             // Made on this thread: the observer runs here, inside the session.
-            let on_action: Option<freefall_client_core::session::ActionObserver> = settings.show_overlay.then(|| {
-                Box::new(move |mark: &ActionMark| {
+            // Each step goes on the panel's card; with the overlay on, the
+            // companion is at the spot before the input goes out.
+            let lead = settings.show_overlay;
+            let on_action: Option<freefall_client_core::session::ActionObserver> =
+                Some(Box::new(move |mark: &ActionMark| {
                     lock(&marks).mark = Some(mark.clone());
                     // SAFETY: as in start_brain.
                     unsafe {
                         let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_MARK, WPARAM(0), LPARAM(0));
                     }
-                    // The marker is on screen before the input goes out.
-                    std::thread::sleep(crate::overlay::lead_time(mark.planned_only));
-                }) as freefall_client_core::session::ActionObserver
-            });
-            let result = task::run(&settings, request, on_action);
+                    if lead {
+                        std::thread::sleep(crate::overlay::lead_time(mark.planned_only));
+                    }
+                }));
+            let result = task::run(&settings, request, on_action, stop);
             lock(&shared).task_result = Some(result);
             // SAFETY: as in start_brain.
             unsafe {
@@ -487,9 +730,20 @@ impl App {
         if self.phase != Phase::Working {
             return; // a late mark from a request that already ended
         }
-        self.overlay.show(&mark);
-        // SAFETY: a timer on our own window; setting it again restarts it.
+        let at = self.task_started.elapsed().as_secs_f64();
+        if let Some(t) = &mut self.task {
+            t.act(&mark.verb, mark.planned_only, at);
+        }
+        self.push_view();
+        if !self.settings.show_overlay {
+            return;
+        }
+        let flies = self.overlay.show(&mark);
+        // SAFETY: timers on our own window; setting one again restarts it.
         unsafe {
+            if flies {
+                SetTimer(Some(self.hwnd), TIMER_FLY, 15, None);
+            }
             SetTimer(
                 Some(self.hwnd),
                 TIMER_MARK,
@@ -501,9 +755,19 @@ impl App {
 
     fn hide_mark(&mut self) {
         self.overlay.hide();
-        // SAFETY: our own timer.
+        // SAFETY: our own timers.
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_MARK);
+            let _ = KillTimer(Some(self.hwnd), TIMER_FLY);
+        }
+    }
+
+    fn on_fly_timer(&mut self) {
+        if !self.overlay.tick() {
+            // SAFETY: our own timer.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_FLY);
+            }
         }
     }
 
@@ -517,6 +781,7 @@ impl App {
         if !self.settings.show_overlay {
             self.hide_mark();
         }
+        self.push_view();
     }
 
     fn on_done(&mut self) {
@@ -529,8 +794,27 @@ impl App {
         }
         self.log.write(&applog::stamp(), &logged);
         let n = report::notice(&lines, &outcome);
-        self.tray.notify(&n.title, &n.body, n.error);
-        self.hide_mark();
+        let at = self.task_started.elapsed().as_secs_f64();
+        if let Some(t) = &mut self.task {
+            t.finish(!n.error, &n.body, at);
+        }
+        // The open panel shows the result; otherwise a notification does.
+        if !self.panel.visible() {
+            self.tray.notify(&n.title, &n.body, n.error);
+        }
+        // The companion says how it ended, where it last was, then goes.
+        // SAFETY: timers on our own window.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_FLY);
+            if self.overlay.finish(!n.error) {
+                SetTimer(
+                    Some(self.hwnd),
+                    TIMER_MARK,
+                    crate::overlay::SHOW_FOR.as_millis() as u32,
+                    None,
+                );
+            }
+        }
         self.input(Input::Finished);
     }
 
@@ -561,6 +845,10 @@ impl App {
     }
 
     fn open_settings(&mut self) {
+        if self.panel_ready() {
+            self.open_panel("settings");
+            return;
+        }
         if self.settings_form.is_none() {
             let form = forms::settings(&self.look, w!("FreefallForm"), &self.settings);
             self.settings_form = Some(form);
@@ -637,6 +925,12 @@ impl App {
             forms::set_text(status, &e);
             return;
         }
+        self.close_form(form);
+        self.adopt(s, key_changed);
+    }
+
+    /// Use saved settings: new shortcuts now, a new brain when it changed.
+    fn adopt(&mut self, s: Settings, key_changed: bool) {
         let brain_changed = (&s.provider, &s.decider, &s.stt, &s.stt_language, &s.brain_url)
             != (
                 &self.settings.provider,
@@ -646,7 +940,6 @@ impl App {
                 &self.settings.brain_url,
             );
         self.settings = s;
-        self.close_form(form);
         if let Err(e) = self.register_hotkeys() {
             self.tray.notify("Freefall shortcut", &e, true);
         }
@@ -660,6 +953,7 @@ impl App {
             }
         }
         self.tray.show(self.phase, &self.tip());
+        self.push_view();
     }
 
     fn set_mode(&mut self, mode: AppMode) {
@@ -674,6 +968,7 @@ impl App {
         }
         self.settings = s;
         self.tray.show(self.phase, &self.tip());
+        self.push_view();
     }
 
     fn open_log(&self) {
@@ -864,6 +1159,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             Some(())
         }
+        WM_TIMER if wparam.0 == TIMER_FLY => {
+            with_app(|a| a.on_fly_timer());
+            Some(())
+        }
         WM_TIMER if wparam.0 == TIMER_MARK => {
             with_app(|a| a.hide_mark());
             Some(())
@@ -884,6 +1183,26 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             Some(())
         }
+        panel::WM_PANEL => {
+            match with_app(|a| a.on_panel()) {
+                None => retry(hwnd, msg, wparam, lparam),
+                // SAFETY: ends our own window, outside the app borrow, so
+                // WM_DESTROY can end the loop.
+                Some(true) => unsafe {
+                    let _ = DestroyWindow(hwnd);
+                },
+                Some(false) => {}
+            }
+            Some(())
+        }
+        WM_ACTIVATE if loword(wparam.0) == WA_INACTIVE => {
+            with_app(|a| {
+                if a.panel.hwnd() == hwnd {
+                    a.on_panel_inactive();
+                }
+            });
+            None
+        }
         WM_DONE => {
             if with_app(|a| a.on_done()).is_none() {
                 retry(hwnd, msg, wparam, lparam);
@@ -895,7 +1214,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 WM_CONTEXTMENU => show_menu(hwnd, signed_word(wparam.0), signed_word(wparam.0 >> 16)),
                 // NIN_SELECT (left click) and NIN_KEYSELECT (Enter on the icon).
                 NIN_SELECT | NIN_KEYSELECT => {
-                    with_app(|a| a.on_ask());
+                    with_app(|a| a.toggle_panel());
                 }
                 _ => {}
             }

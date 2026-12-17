@@ -12,10 +12,12 @@
 //! the Windows APIs (tray, windows, microphone, Credential Manager).
 
 pub mod applog;
+pub mod drop;
 pub mod hotkey;
 pub mod icon;
 pub mod launch;
 pub mod overlay;
+pub mod panel;
 pub mod providers;
 pub mod report;
 pub mod settings;

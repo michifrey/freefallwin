@@ -38,7 +38,7 @@ fn phase_index(p: Phase) -> usize {
 
 /// An HICON from the drawn pixels.
 fn make_icon(size: u32, phase: Phase) -> HICON {
-    let px = icon::pixels(size, icon::color(phase));
+    let px = icon::pixels(size, phase);
     // SAFETY: GDI objects are created, copied into and released here; the
     // icon keeps its own copies.
     unsafe {
