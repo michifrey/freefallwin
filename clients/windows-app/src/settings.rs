@@ -278,10 +278,10 @@ mod tests {
 
     #[test]
     fn app_dir_is_under_the_profile_folder() {
-        let env = |k: &str| (k == "APPDATA").then(|| r"C:\Users\a\AppData\Roaming".to_string());
+        let env = |k: &str| (k == "APPDATA").then(|| r"D:\profile\roaming".to_string());
         assert_eq!(
             app_dir("APPDATA", env),
-            Some(PathBuf::from(r"C:\Users\a\AppData\Roaming").join("Freefall"))
+            Some(PathBuf::from(r"D:\profile\roaming").join("Freefall"))
         );
         assert_eq!(app_dir("LOCALAPPDATA", env), None);
     }
