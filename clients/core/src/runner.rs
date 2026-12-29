@@ -16,7 +16,8 @@ use crate::backend::Backends;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ActionObserver, Client, ClientConfig, UserMonitor};
+use crate::session::{ActionObserver, Client, ClientConfig, Confirmer, Opener, SayObserver, UserMonitor};
+use crate::show::ShowObserver;
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,14 +57,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
+    // Drive needs the user's own switch and someone to answer the brain's
+    // questions. The desktop app has both (clients/windows-app); a command
+    // line has neither, so it stays refused here.
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
@@ -137,6 +133,38 @@ pub struct RunHooks {
     pub user_events: UserMonitor,
     /// Told where each action lands (the desktop app's on-screen marker).
     pub on_action: Option<ActionObserver>,
+    /// Told what to point at and draw (Guide).
+    pub on_show: Option<ShowObserver>,
+    /// Hears each reply as it arrives.
+    pub on_say: Option<SayObserver>,
+    /// Asks the user before a risky step. None: every one is refused.
+    pub confirm: Option<Box<dyn Confirmer>>,
+    /// Opens apps and folders by name in Drive mode.
+    pub open: Option<Opener>,
+    /// The user turned Drive on in the app's settings.
+    pub drive_consent: bool,
+    /// The token the app gave the brain it started.
+    pub owner_token: Option<String>,
+    /// Live instead of one request.
+    pub live: Option<Box<dyn LiveIo>>,
+}
+
+/// The microphone and the speaker of a Live session.
+pub trait LiveIo {
+    /// The live model (`openai-realtime`...). None: the brain's own choice.
+    fn provider(&self) -> Option<String>;
+    /// Whether to play the agent's voice.
+    fn speak(&self) -> bool;
+    /// Microphone audio since the last call: PCM16 24 kHz mono.
+    fn heard(&mut self) -> Result<Vec<u8>, String>;
+    /// The agent's voice to play, PCM16 24 kHz mono.
+    fn play(&mut self, pcm: &[u8]);
+    /// Silence what is still playing.
+    fn hush(&mut self);
+    /// Live is on.
+    fn started(&mut self);
+    /// What the user or the agent said.
+    fn transcript(&mut self, role: &str, text: &str, is_final: bool);
 }
 
 impl RunHooks {
@@ -146,6 +174,13 @@ impl RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
             on_action: None,
+            on_show: None,
+            on_say: None,
+            confirm: None,
+            open: None,
+            drive_consent: false,
+            owner_token: None,
+            live: None,
         }
     }
 }
@@ -179,6 +214,8 @@ pub fn run_with_output(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.drive_consent = hooks.drive_consent;
+    cfg.owner_token = hooks.owner_token;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -203,6 +240,18 @@ pub fn run_with_output(
     if let Some(observer) = hooks.on_action {
         c.set_action_observer(observer);
     }
+    if let Some(observer) = hooks.on_show {
+        c.set_show_observer(observer);
+    }
+    if let Some(observer) = hooks.on_say {
+        c.set_say_observer(observer);
+    }
+    if let Some(confirmer) = hooks.confirm {
+        c.set_confirmer(confirmer);
+    }
+    if let Some(opener) = hooks.open {
+        c.set_opener(opener);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     let sent = c.capture_once()?;
@@ -215,6 +264,7 @@ pub fn run_with_output(
         output("first capture sent no frame".into());
     }
     let outcome = match (&a.text, &a.audio) {
+        _ if hooks.live.is_some() => run_live(&mut c, hooks.live.expect("checked")),
         (_, Some(pcm)) => {
             c.send_audio(pcm)?;
             let start = Instant::now();
@@ -260,6 +310,50 @@ pub fn run_with_output(
         output(line);
     }
     outcome
+}
+
+/// Live until the user stops it (Esc twice, or the app's button, which is the
+/// same) or the brain ends it.
+fn run_live<T: Transport>(c: &mut Client<T>, mut io: Box<dyn LiveIo>) -> Result<(), String> {
+    c.start_live(io.provider().as_deref(), io.speak())?;
+    let mut on = false;
+    let mut last_frame = Instant::now();
+    let result = loop {
+        c.poll_user()?;
+        if c.stopped() {
+            break Ok(());
+        }
+        let heard = match io.heard() {
+            Ok(pcm) => pcm,
+            Err(e) => break Err(e),
+        };
+        if on && !heard.is_empty() {
+            c.stream_audio(&heard)?;
+        }
+        match c.pump(Duration::from_millis(20))? {
+            Some(BrainEvent::LiveState(s)) if s.on => {
+                on = true;
+                io.started();
+            }
+            Some(BrainEvent::LiveState(s)) => match s.error {
+                Some(e) => break Err(format!("Live ended: {e}")),
+                None => break Ok(()),
+            },
+            Some(BrainEvent::LiveTranscript(t)) => io.transcript(&t.role, &t.text, t.is_final),
+            Some(BrainEvent::LiveActivity(a)) if a.interrupted => io.hush(),
+            _ => {}
+        }
+        if !c.voice.is_empty() {
+            io.play(&std::mem::take(&mut c.voice));
+        }
+        if last_frame.elapsed() >= Duration::from_secs(1) {
+            c.capture_once()?;
+            last_frame = Instant::now();
+        }
+    };
+    io.hush();
+    let _ = c.stop_live();
+    result
 }
 
 /// Session log lines for the terminal, each with `prefix`. A run whose

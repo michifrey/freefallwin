@@ -48,8 +48,9 @@ pub fn brain_env(saved: &[(String, String)]) -> (Vec<&'static str>, Vec<(String,
     (remove, set)
 }
 
-/// The full brain command for `python` on `addr`.
-pub fn command(python: &Path, addr: SocketAddr, s: &Settings, saved: &[(String, String)]) -> Command {
+/// The full brain command for `python` on `addr`. The brain then serves only
+/// the app that holds `token`.
+pub fn command(python: &Path, addr: SocketAddr, s: &Settings, saved: &[(String, String)], token: &str) -> Command {
     let mut cmd = freefall_windows::brain::command(python, addr);
     cmd.args(brain_flags(s));
     let (remove, set) = brain_env(saved);
@@ -59,6 +60,7 @@ pub fn command(python: &Path, addr: SocketAddr, s: &Settings, saved: &[(String, 
     // ANTHROPIC_API_KEY has an older alias the brain also reads.
     cmd.env_remove("CLAUDE_API_KEY").env_remove("GOOGLE_API_KEY");
     cmd.envs(set);
+    cmd.env(freefall_client_core::owner::TOKEN_ENV, token);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -128,7 +130,13 @@ mod tests {
             provider: "anthropic:claude-haiku-5-5".into(),
             ..Settings::default()
         };
-        let cmd = command(Path::new("python.exe"), addr, &s, &pairs(&[("ANTHROPIC_API_KEY", "k")]));
+        let cmd = command(
+            Path::new("python.exe"),
+            addr,
+            &s,
+            &pairs(&[("ANTHROPIC_API_KEY", "k")]),
+            "tok",
+        );
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(&args[..5], ["-I", "-B", "-m", "freefall.cli", "serve"]);
         assert!(args.ends_with(&["--provider".into(), "anthropic:claude-haiku-5-5".into()]));

@@ -19,7 +19,8 @@
 //! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
 //! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
 //! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! the v1 ink lines, which `show` handles; an overlay per display, the checks
+//! and `draw.event` come later.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {

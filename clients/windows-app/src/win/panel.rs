@@ -380,6 +380,22 @@ impl Panel {
         }
     }
 
+    /// Show it without taking the keyboard: whatever the user types goes on
+    /// where they were.
+    pub fn show_quietly(&mut self) {
+        if !self.ready() || self.visible() {
+            return;
+        }
+        self.fit();
+        // SAFETY: shows our own window and view.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            if let Some(c) = &self.controller {
+                let _ = c.SetIsVisible(true);
+            }
+        }
+    }
+
     pub fn hide(&self) {
         // SAFETY: hides our own window.
         unsafe {

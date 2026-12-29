@@ -103,12 +103,12 @@ hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 12px -14px
 .link { color: var(--ink2); font-size: 12px; }
 .link:hover { color: var(--canopy); }
 .switch { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.switch input { appearance: none; width: 28px; height: 16px; border-radius: 999px; background: var(--hairline-strong);
+.switch input, .toggle input { flex: none; appearance: none; width: 28px; height: 16px; border-radius: 999px; background: var(--hairline-strong);
   position: relative; margin: 0; cursor: pointer; transition: background .15s; }
-.switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%;
+.switch input::after, .toggle input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%;
   background: #fff; transition: transform .15s; box-shadow: var(--shadow); }
-.switch input:checked { background: var(--canopy); }
-.switch input:checked::after { transform: translateX(12px); }
+.switch input:checked, .toggle input:checked { background: var(--canopy); }
+.switch input:checked::after, .toggle input:checked::after { transform: translateX(12px); }
 
 /* Settings */
 .field { margin-top: 10px; }
@@ -125,6 +125,47 @@ hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 12px -14px
 .btn.quiet { border-color: transparent; background: transparent; color: var(--ink2); padding: 0 6px; font-weight: 400; }
 .btn.quiet:hover { color: var(--canopy); }
 .btn.quiet:disabled { color: var(--ink3); }
+.tabs { margin-top: 12px; }
+.toggle { display: flex; align-items: flex-start; gap: 10px; margin-top: 12px; cursor: pointer; }
+.toggle .grow b { display: block; font-weight: 600; font-size: 12.5px; }
+.toggle .grow span { color: var(--ink3); font-size: 11.5px; }
+.toggle input { margin-top: 2px; }
+.welcome { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--canopy-soft); font-size: 12.5px; }
+
+/* The question before a risky step */
+.confirm { margin-bottom: 10px; padding: 12px; border-radius: 10px; border: 1.5px solid var(--hold);
+  background: var(--surface); box-shadow: 0 0 0 4px rgba(242, 166, 0, .12); }
+.confirm-title { font-weight: 600; font-size: 14px; }
+.confirm-what { margin: 6px 0 0; font-size: 13px; overflow-wrap: anywhere; max-height: 110px; overflow-y: auto; }
+.confirm-hint { color: var(--ink2); font-size: 11.5px; margin-top: 8px; }
+.bar { height: 3px; border-radius: 2px; background: var(--hairline); margin: 10px 0; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 100%; background: var(--hold); transform-origin: left; }
+.btn:disabled { opacity: .5; }
+
+/* What Freefall said */
+.answer { margin-top: 10px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 190px;
+  overflow-y: auto; -webkit-user-select: text; user-select: text; }
+.heard { margin-top: 10px; color: var(--ink2); font-size: 12.5px; font-style: italic; overflow-wrap: anywhere; }
+.live-btn { height: 24px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--hairline-strong); font-size: 12px; font-weight: 600; color: var(--ink2); }
+.live-btn:hover:enabled { border-color: var(--canopy); color: var(--canopy); }
+.live-btn:disabled { opacity: .5; }
+.live-btn.on { background: var(--cutaway); border-color: var(--cutaway); color: #fff; opacity: 1; }
+
+/* History */
+.scroll { max-height: 430px; overflow-y: auto; margin: 0 -14px; padding: 0 14px; }
+.day { color: var(--ink3); font-size: 12px; margin: 12px 0 4px; }
+.entry { border-radius: 9px; padding: 8px 10px; background: var(--sunken); margin-bottom: 6px; }
+.entry-head { width: 100%; text-align: left; display: flex; align-items: center; gap: 8px; }
+.entry-title { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.entry-meta { color: var(--ink3); font-size: 11.5px; white-space: nowrap; }
+.entry .dot { background: var(--landed); flex: none; }
+.entry.bad .dot { background: var(--cutaway); }
+.entry-body { margin-top: 8px; color: var(--ink2); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere;
+  -webkit-user-select: text; user-select: text; }
+.entry-steps { margin-top: 6px; color: var(--ink3); font-size: 12px; }
+.search { margin-top: 10px; width: 100%; height: 32px; border-radius: 8px; border: 1px solid var(--hairline-strong);
+  background: var(--surface); color: var(--ink); font: inherit; padding: 0 10px; outline: 0; }
+.search:focus { border-color: var(--canopy); box-shadow: 0 0 0 3px var(--canopy-soft); }
 .error-line { color: var(--cutaway); font-size: 12px; min-height: 16px; margin-top: 8px; }
 </style>
 </head>
@@ -141,6 +182,7 @@ hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 12px -14px
       </svg>
       <span class="brand grow">Freefall</span>
       <span id="status" class="status tone-off"><span class="dot"></span><span id="status-word">Starting</span></span>
+      <button id="live" class="live-btn" title="Talk freely: the microphone and the screen stay on until you stop">Live</button>
       <button id="gear" class="icon-btn" title="Settings" aria-label="Settings">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
           <circle cx="12" cy="12" r="3.2"/>
@@ -155,7 +197,7 @@ hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 12px -14px
           <rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>
         </svg>
       </button>
-      <input id="ask" type="text" placeholder="Ask Freefall to do something" aria-label="Ask Freefall" autocomplete="off" spellcheck="false">
+      <input id="ask" type="text" placeholder="Ask Freefall" aria-label="Ask Freefall" autocomplete="off" spellcheck="false">
       <span id="talk-key" class="keycap" title="Hold to talk from anywhere">Ctrl+Space</span>
     </div>
 
@@ -165,6 +207,16 @@ hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 12px -14px
     <hr>
 
     <div id="note" class="note hidden"></div>
+    <div id="confirm" class="confirm hidden" role="alertdialog" aria-labelledby="confirm-title">
+      <div id="confirm-title" class="confirm-title">Freefall wants to go ahead</div>
+      <p id="confirm-what" class="confirm-what"></p>
+      <div class="bar"><i id="confirm-bar"></i></div>
+      <div class="row">
+        <span id="confirm-hint" class="confirm-hint grow" style="margin-top: 0"></span>
+        <button id="deny" class="btn">Don't</button>
+        <button id="approve" class="btn primary">Do it</button>
+      </div>
+    </div>
     <p id="now-label" class="label">Now</p>
     <div class="card">
       <div id="idle" class="empty"></div>
@@ -174,6 +226,8 @@ hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 12px -14px
           <span id="timer" class="timer"></span>
           <button id="stop" class="stop">Stop</button>
         </div>
+        <div id="heard" class="heard hidden"></div>
+        <div id="answer" class="answer hidden"></div>
         <ol id="steps" class="steps"></ol>
       </div>
     </div>
@@ -182,6 +236,7 @@ hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 12px -14px
       <label class="switch grow" title="The Drop flies to each spot before Freefall acts there">
         <input id="overlay" type="checkbox"> Show where Freefall acts
       </label>
+      <button id="history-btn" class="link">History</button>
       <button id="log" class="link">Log</button>
       <button id="quit" class="link">Quit</button>
     </div>
@@ -195,6 +250,13 @@ hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 12px -14px
       </button>
       <span class="brand grow">Settings</span>
     </div>
+    <div id="welcome" class="welcome hidden"><b>Welcome to Freefall.</b> Pick a model and paste its key. That is all it needs to start.</div>
+    <div class="segments tabs" role="tablist" aria-label="Settings">
+      <button data-tab="model" role="tab">Model</button>
+      <button data-tab="general" role="tab">General</button>
+      <button data-tab="safety" role="tab">Safety</button>
+    </div>
+    <div data-pane="model">
     <div class="field">
       <label for="provider">Provider</label>
       <select id="provider"></select>
@@ -212,16 +274,13 @@ hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 12px -14px
       </div>
       <div id="key-hint" class="hint"></div>
     </div>
-    <div class="pair">
-      <div class="field">
-        <label for="private">Private app</label>
-        <input id="private" type="text" spellcheck="false" placeholder="whole screen">
-      </div>
-      <div class="field">
-        <label for="lang">Spoken language</label>
-        <input id="lang" type="text" spellcheck="false" placeholder="detected">
-      </div>
+    <div class="field">
+      <label for="live-model">Live model</label>
+      <input id="live-model" type="text" spellcheck="false" placeholder="the brain's default">
+      <div class="hint">For Live. It hears your microphone and sees your screen while Live is on.</div>
     </div>
+    </div>
+    <div data-pane="general">
     <div class="pair">
       <div class="field">
         <label for="talk">Hold to talk</label>
@@ -232,6 +291,23 @@ hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 12px -14px
         <input id="askkey" type="text" spellcheck="false">
       </div>
     </div>
+    <div class="field">
+      <label for="lang">Spoken language</label>
+      <input id="lang" type="text" spellcheck="false" placeholder="detected">
+    </div>
+    <label class="toggle"><span class="grow"><b>Spoken replies</b><span>Reads answers aloud with the voice of Windows.</span></span><input id="speak" type="checkbox"></label>
+    <label class="toggle"><span class="grow"><b>The Drop beside your pointer</b><span>Shows what Freefall is doing, wherever you look.</span></span><input id="companion" type="checkbox"></label>
+    <label class="toggle"><span class="grow"><b>Start with Windows</b><span>Opens in the tray when you sign in.</span></span><input id="autostart" type="checkbox"></label>
+    </div>
+    <div data-pane="safety">
+    <label class="toggle"><span class="grow"><b>Allow Drive mode</b><span>Drive uses your real mouse and keyboard. Esc twice stops it. Risky steps, like sending or deleting, ask you first.</span></span><input id="allow-drive" type="checkbox"></label>
+    <div class="field">
+      <label for="private">Private app</label>
+      <input id="private" type="text" spellcheck="false" placeholder="whole screen">
+      <div class="hint">Its program name, for example notepad. Freefall then sees and acts in that app only.</div>
+    </div>
+    <label class="toggle"><span class="grow"><b>Keep history</b><span>The last 100 requests, on this computer only.</span></span><input id="keep-history" type="checkbox"></label>
+    </div>
     <div id="settings-error" class="error-line"></div>
     <div class="row" style="margin-top: 4px">
       <button id="restart" class="btn quiet grow" style="text-align: left">Restart brain</button>
@@ -239,13 +315,27 @@ hr { border: 0; border-top: 1px solid var(--hairline-strong); margin: 12px -14px
       <button id="save" class="btn primary">Save</button>
     </div>
   </section>
+
+  <!-- History view -->
+  <section id="history" class="hidden">
+    <div class="row">
+      <button id="history-back" class="icon-btn" title="Back" aria-label="Back">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <span class="brand grow">History</span>
+      <button id="history-clear" class="btn quiet">Clear</button>
+    </div>
+    <input id="search" class="search" type="text" placeholder="Search" aria-label="Search history" spellcheck="false" autocomplete="off">
+    <div id="entries" class="scroll"></div>
+    <div id="history-error" class="error-line hidden"></div>
+  </section>
 </div>
 
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 const send = m => window.chrome.webview.postMessage(JSON.stringify(m));
-let view = null, startedAt = 0, editing = false;
+let view = null, startedAt = 0, screen_ = "main", tab = "model", question = null, history_ = [], openEntry = 0;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -263,7 +353,7 @@ function renderMain(v) {
   st.className = "status tone-" + v.tone;
   $("status-word").textContent = v.status;
   $("talk-key").textContent = v.talk_key;
-  $("ask").placeholder = v.can_ask ? "Ask Freefall to do something"
+  $("ask").placeholder = v.can_ask ? "Ask Freefall"
     : v.tone === "off" ? "The brain is starting" : "Freefall is working";
   $("ask").disabled = !v.can_ask && !v.recording;
   $("mic").classList.toggle("on", v.recording);
@@ -273,8 +363,8 @@ function renderMain(v) {
   seg.replaceChildren();
   for (const m of v.modes) {
     const b = el("button", m.id === v.mode ? "on" : "", m.title);
-    b.disabled = !m.enabled;
-    b.title = m.enabled ? m.note : "Set a private app in Settings first";
+    b.disabled = !m.enabled || v.locked;
+    b.title = m.enabled ? m.note : m.id === "drive" ? "Allow Drive in Settings, Safety" : "Set a private app in Settings first";
     b.setAttribute("role", "tab");
     b.setAttribute("aria-selected", m.id === v.mode);
     b.onclick = () => send({ type: "mode", mode: m.id });
@@ -288,14 +378,24 @@ function renderMain(v) {
   note.classList.toggle("hidden", !v.note);
   note.classList.toggle("error", v.note_error);
 
+  renderConfirm(v.confirm);
+
   const t = v.task;
+  const live = !!t && t.live && t.running;
+  $("live").textContent = live ? "Stop" : "Live";
+  $("live").classList.toggle("on", live);
+  $("live").disabled = !live && !v.can_ask;
   $("task").classList.toggle("hidden", !t);
   $("idle").classList.toggle("hidden", !!t);
   $("idle").textContent = "Nothing running. Hold " + v.talk_key + " and speak, or type above.";
   $("now-label").textContent = t && !t.running ? "Last" : "Now";
   if (t) {
     $("task-title").textContent = t.title;
-    $("stop").classList.toggle("hidden", !t.running);
+    $("stop").classList.toggle("hidden", !t.running || live);
+    $("heard").textContent = t.heard;
+    $("heard").classList.toggle("hidden", !t.heard);
+    $("answer").textContent = t.answer;
+    $("answer").classList.toggle("hidden", !t.answer);
     startedAt = performance.now() / 1000 - v.elapsed;
     $("timer").textContent = clock(t.running ? v.elapsed : (t.steps.length ? t.steps[t.steps.length - 1].at : 0));
     const ol = $("steps");
@@ -311,7 +411,30 @@ function renderMain(v) {
     });
   }
   $("overlay").checked = v.show_overlay;
+  $("overlay").disabled = v.locked;
+  $("save").disabled = v.locked;
 }
+
+function renderConfirm(c) {
+  $("confirm").classList.toggle("hidden", !c);
+  if (!c) { question = null; return; }
+  const now = performance.now();
+  if (!question || question.id !== c.id) {
+    question = { id: c.id, arm: now + c.arm_ms };
+    $("confirm-what").textContent = c.summary;
+  }
+  question.end = now + c.left * 1000;
+  question.total = c.total * 1000;
+  tickConfirm();
+}
+function tickConfirm() {
+  if (!question) return;
+  const now = performance.now(), left = Math.max(0, question.end - now);
+  $("approve").disabled = now < question.arm || left === 0;
+  $("confirm-bar").style.transform = "scaleX(" + left / question.total + ")";
+  $("confirm-hint").textContent = "No answer in " + Math.ceil(left / 1000) + " s means no.";
+}
+setInterval(tickConfirm, 100);
 
 function fillSettings(v) {
   const sel = $("provider");
@@ -325,6 +448,12 @@ function fillSettings(v) {
   $("lang").value = f.stt_language;
   $("talk").value = f.talk_hotkey;
   $("askkey").value = f.ask_hotkey;
+  $("live-model").value = f.live_provider;
+  $("allow-drive").checked = f.allow_drive;
+  $("speak").checked = f.speak;
+  $("companion").checked = f.companion;
+  $("autostart").checked = f.autostart;
+  $("keep-history").checked = f.keep_history;
   $("settings-error").textContent = "";
   keyHint();
 }
@@ -337,11 +466,63 @@ function keyHint() {
     : p.key_saved ? "Kept in Windows Credential Manager." : "No " + p.name.split(" (")[0] + " key saved yet.";
 }
 
+function showTab(which) {
+  tab = which;
+  for (const b of document.querySelectorAll("[data-tab]")) {
+    b.classList.toggle("on", b.dataset.tab === tab);
+    b.setAttribute("aria-selected", b.dataset.tab === tab);
+  }
+  for (const p of document.querySelectorAll("[data-pane]")) p.classList.toggle("hidden", p.dataset.pane !== tab);
+  reportHeight();
+}
+
 function show(which) {
-  editing = which === "settings";
-  $("main").classList.toggle("hidden", editing);
-  $("settings").classList.toggle("hidden", !editing);
-  if (editing && view) fillSettings(view);
+  const welcome = which === "welcome";
+  screen_ = welcome ? "settings" : which;
+  for (const s of ["main", "settings", "history"]) $(s).classList.toggle("hidden", s !== screen_);
+  $("welcome").classList.toggle("hidden", !welcome);
+  if (screen_ === "settings" && view) { fillSettings(view); showTab("model"); }
+  if (screen_ === "history") { $("search").value = ""; openEntry = 0; }
+  reportHeight();
+}
+
+function dayOf(date) {
+  const start = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const days = Math.round((start(new Date()) - start(date)) / 86400000);
+  return days <= 0 ? "Today" : days === 1 ? "Yesterday" : "Earlier";
+}
+function renderHistory() {
+  const box = $("entries"), find = $("search").value.trim().toLowerCase();
+  box.replaceChildren();
+  const list = history_.filter(e => !find || (e.title + "\n" + e.result).toLowerCase().includes(find));
+  $("history-clear").disabled = !history_.length;
+  if (!list.length) box.appendChild(el("div", "empty", find ? "Nothing found." : "No requests yet."));
+  let day = "";
+  for (const e of list) {
+    const date = new Date(e.when * 1000);
+    if (dayOf(date) !== day) { day = dayOf(date); box.appendChild(el("div", "day", day)); }
+    const item = el("div", "entry" + (e.ok ? "" : " bad"));
+    const head = el("button", "entry-head");
+    const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    head.append(el("span", "dot"), el("span", "entry-title", e.title),
+      el("span", "entry-meta", day === "Earlier" ? date.toLocaleDateString() : time));
+    head.setAttribute("aria-expanded", e.id === openEntry);
+    head.onclick = () => { openEntry = e.id === openEntry ? 0 : e.id; renderHistory(); };
+    item.appendChild(head);
+    if (e.id === openEntry) {
+      item.appendChild(el("div", "entry-body", e.result));
+      const mode = view && view.modes.find(m => m.id === e.mode);
+      item.appendChild(el("div", "entry-steps", [mode ? mode.title : e.mode, e.seconds.toFixed(1) + " s"]
+        .concat(e.steps.length ? [e.steps.join(", ")] : []).join(" \u00b7 ")));
+      if (e.typed) {
+        const again = el("button", "btn quiet", "Replay in Dry-run");
+        again.disabled = !view || !view.can_ask;
+        again.onclick = () => send({ type: "replay", id: e.id });
+        item.appendChild(again);
+      }
+    }
+    box.appendChild(item);
+  }
   reportHeight();
 }
 
@@ -349,11 +530,16 @@ function render(msg) {
   if (msg.view) view = msg.view;
   if (view) {
     renderMain(view);
-    if (editing && msg.view && msg.saved_key) keyHint();
+    if (screen_ === "settings" && msg.saved_key) keyHint();
   }
   if (msg.open) show(msg.open);
-  if (msg.error !== undefined) $("settings-error").textContent = msg.error;
-  if (msg.focus && !editing) $("ask").focus();
+  if (msg.history) { history_ = msg.history; renderHistory(); }
+  if (msg.error !== undefined) {
+    const line = $(screen_ === "history" ? "history-error" : "settings-error");
+    line.textContent = msg.error;
+    if (screen_ === "history") line.classList.toggle("hidden", !msg.error);
+  }
+  if (msg.focus && screen_ === "main") $("ask").focus();
   reportHeight();
 }
 
@@ -379,8 +565,15 @@ mic.addEventListener("pointerdown", e => { mic.setPointerCapture(e.pointerId); s
 mic.addEventListener("pointerup", () => send({ type: "talk_up" }));
 mic.addEventListener("lostpointercapture", () => send({ type: "talk_up" }));
 $("stop").onclick = () => send({ type: "stop" });
+$("live").onclick = () => send({ type: view && view.task && view.task.live && view.task.running ? "stop" : "live" });
+$("approve").onclick = () => question && send({ type: "confirm", id: question.id, approve: true });
+$("deny").onclick = () => question && send({ type: "confirm", id: question.id, approve: false });
 $("gear").onclick = () => show("settings");
-$("back").onclick = $("cancel").onclick = () => show("main");
+$("back").onclick = $("cancel").onclick = $("history-back").onclick = () => show("main");
+$("history-btn").onclick = () => send({ type: "history" });
+$("history-clear").onclick = () => send({ type: "history_clear" });
+$("search").oninput = renderHistory;
+for (const b of document.querySelectorAll("[data-tab]")) b.onclick = () => showTab(b.dataset.tab);
 $("overlay").onchange = e => send({ type: "overlay", on: e.target.checked });
 $("log").onclick = () => send({ type: "open_log" });
 $("quit").onclick = () => send({ type: "quit" });
@@ -395,9 +588,11 @@ $("save").onclick = () => send({ type: "save", form: {
   provider: Number($("provider").value), model: $("model").value, key: $("key").value,
   private_app: $("private").value, stt_language: $("lang").value,
   talk_hotkey: $("talk").value, ask_hotkey: $("askkey").value,
+  live_provider: $("live-model").value, allow_drive: $("allow-drive").checked, speak: $("speak").checked,
+  companion: $("companion").checked, autostart: $("autostart").checked, keep_history: $("keep-history").checked,
 } });
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape") { if (editing) show("main"); else send({ type: "hide" }); }
+  if (e.key === "Escape") { if (screen_ !== "main") show("main"); else send({ type: "hide" }); }
 });
 document.addEventListener("contextmenu", e => e.preventDefault());
 window.chrome.webview.addEventListener("message", e => render(JSON.parse(e.data)));

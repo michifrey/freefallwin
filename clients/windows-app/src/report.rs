@@ -22,6 +22,12 @@ pub fn notice(lines: &[String], outcome: &Result<(), String>) -> Notice {
             "You pressed Esc twice.".to_string(),
             false,
         ),
+        // The user said no, or did not answer: their choice, not an error.
+        Err(e) if e == "task stopped" && lines.iter().any(|l| l.contains("confirm answered: false")) => (
+            "Freefall stopped".to_string(),
+            "It needed your OK for a step and did not get it, so it did not do it.".to_string(),
+            false,
+        ),
         Err(e) => {
             let first = e.lines().next().unwrap_or_default().to_string();
             ("Freefall could not finish".to_string(), first, true)
@@ -95,6 +101,18 @@ mod tests {
         let s = notice(&l(&["stopped: Esc pressed twice"]), &Ok(()));
         assert_eq!(s.title, "Freefall stopped");
         assert_eq!(notice(&[], &Err(String::new())).body, "See the log for details.");
+    }
+
+    #[test]
+    fn a_declined_step_is_no_error() {
+        let n = notice(&l(&["log: confirm answered: false"]), &Err("task stopped".into()));
+        assert_eq!((n.title.as_str(), n.error), ("Freefall stopped", false));
+        // What went wrong later is still an error.
+        let n = notice(
+            &l(&["log: confirm answered: false"]),
+            &Err("brain closed the session".into()),
+        );
+        assert!(n.error);
     }
 
     #[test]

@@ -13,9 +13,12 @@
 
 pub mod applog;
 pub mod drop;
+pub mod history;
 pub mod hotkey;
 pub mod icon;
+pub mod ink;
 pub mod launch;
+pub mod openable;
 pub mod overlay;
 pub mod panel;
 pub mod providers;

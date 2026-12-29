@@ -42,12 +42,24 @@ impl Drop for FakeBrain {
     }
 }
 
+/// The brain lets one agent act on a computer at a time, so the tests that
+/// act (Background) take turns.
+static ACTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn my_turn_to_act() -> std::sync::MutexGuard<'static, ()> {
+    ACTING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn repo() -> PathBuf {
     // No canonicalize: on Windows it yields a \\?\ path some tools reject.
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
 fn brain() -> Option<FakeBrain> {
+    brain_with(&[], &[])
+}
+
+fn brain_with(args: &[&str], env: &[(&str, &str)]) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
         return None;
@@ -59,6 +71,8 @@ fn brain() -> Option<FakeBrain> {
         .arg(root.join("clients/scripts/fake_brain.py"))
         .arg("--data-dir")
         .arg(&data)
+        .args(args)
+        .envs(env.iter().copied())
         .current_dir(&root)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
@@ -239,6 +253,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
             if polls == 2 { vec![esc(1.0), esc(1.3)] } else { vec![] }
         }),
         on_action: None,
+        ..freefall_client_core::runner::RunHooks::fake()
     };
     let out = freefall_client_core::runner::run_with("freefall-test/0.1", &a, fakes::backends(None).0, hooks).unwrap();
     assert!(out.iter().any(|l| l == "stopped: Esc pressed twice"), "{out:?}");
@@ -247,6 +262,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
 
 #[test]
 fn private_background_demo_with_the_real_brain_stays_on_the_target() {
+    let _turn = my_turn_to_act();
     let Some(b) = brain() else { return };
     let (backends, h) = fakes::backends(Some(APP));
     h.tree.borrow_mut().push(AxNode {
@@ -288,4 +304,92 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     assert!(posted.iter().all(|(m, _)| *m == Mode::Background));
     assert!(h.ax_reads.borrow().iter().all(|r| *r == APP));
     assert!(!c.log.iter().any(|l| l.starts_with("brain error")), "{:?}", c.log);
+}
+
+#[test]
+fn only_the_app_that_started_the_brain_gets_in_and_gets_drive() {
+    let token = freefall_client_core::owner::random_hex().unwrap();
+    let env = [(freefall_client_core::owner::TOKEN_ENV, token.as_str())];
+    let Some(b) = brain_with(&[], &env) else { return };
+    let start = |owner_token: Option<String>| {
+        let mut cfg = ClientConfig::new("freefall-test/0.1");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        cfg.owner_token = owner_token;
+        let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+        let mut c = Client::new(cfg, t, fakes::backends(None).0);
+        c.start(Duration::from_secs(5)).map(|s| s.owner_proof.is_some())
+    };
+    assert_eq!(start(Some(token.clone())), Ok(true));
+    assert!(start(None).is_err(), "another program gets no session");
+    assert!(start(Some("0".repeat(64))).is_err());
+}
+
+/// Says `answer` to every question and keeps what was asked.
+struct Always(bool, std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+impl freefall_client_core::session::Confirmer for Always {
+    fn ask(&mut self, summary: &str, _: Duration) {
+        self.1.borrow_mut().push(summary.into());
+    }
+    fn answer(&mut self) -> Option<bool> {
+        Some(self.0)
+    }
+    fn close(&mut self) {}
+}
+
+#[test]
+fn a_risky_step_runs_only_after_the_users_yes() {
+    let _turn = my_turn_to_act();
+    let script = repo().join(".scratch/confirm-script.txt");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "press #1\ndone \"finished\"\n").unwrap();
+    let env = [("FREEFALL_FAKE_SCRIPT_FILE", script.to_str().unwrap())];
+    for yes in [false, true] {
+        let Some(b) = brain_with(&["--provider", "fake:scripted"], &env) else {
+            return;
+        };
+        let (backends, h) = fakes::backends(Some(APP));
+        h.tree.borrow_mut().push(AxNode {
+            role: "button".into(),
+            title: Some("Delete all files".into()),
+            enabled: true,
+            owner: Some(APP),
+            rect: [20, 30, 80, 20],
+            ..Default::default()
+        });
+        let mut cfg = ClientConfig::new("freefall-test/0.1");
+        cfg.mode = Mode::Background;
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FakeApp".into(),
+        };
+        let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+        let mut c = Client::new(cfg, t, backends);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        c.set_confirmer(Box::new(Always(yes, asked.clone())));
+        c.start(Duration::from_secs(5)).unwrap();
+        // A no ends the task as stopped, a yes as done.
+        c.capture_once().unwrap();
+        c.send_text("delete them").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < deadline, "{:?} {:?}", c.results, c.log);
+            if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(100)).unwrap()
+                && matches!(t.state.as_str(), "done" | "stopped" | "failed" | "cancelled")
+            {
+                break;
+            }
+            c.capture_once().unwrap();
+        }
+        assert!(
+            asked.borrow().iter().any(|q| q.contains("Delete all files")),
+            "asked {:?}, results {:?}, log {:?}",
+            asked.borrow(),
+            c.results,
+            c.log
+        );
+        assert_eq!(!h.acted.borrow().is_empty(), yes, "{:?}", c.results);
+    }
 }

@@ -17,7 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
 use crate::drop::{self, palette};
+use crate::ink::{self, Picture};
 use crate::overlay::{self, Mood};
+use freefall_client_core::show::Shown;
 
 /// Which of the companion's windows a part goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,12 @@ pub struct Overlay {
     flight: Option<Flight>,
     /// The drawn Drop and pill, placed relative to the tip.
     drawn: Vec<Part>,
+    /// Guide's drawings, oldest first, a window each.
+    ink: Vec<HWND>,
+    /// The small Drop that stays beside the pointer, and where its tip is.
+    beside: HWND,
+    beside_at: Option<(f64, f64)>,
+    beside_body: Option<drop::Body>,
 }
 
 fn popup() -> HWND {
@@ -171,6 +179,13 @@ fn hide(hwnd: HWND) {
     }
 }
 
+fn destroy(hwnd: HWND) {
+    // SAFETY: destroys our own window on the thread that made it.
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
 fn cursor() -> Option<(f64, f64)> {
     let mut p = POINT::default();
     // SAFETY: plain cursor query.
@@ -188,6 +203,10 @@ impl Overlay {
             tip: None,
             flight: None,
             drawn: Vec::new(),
+            ink: Vec::new(),
+            beside: popup(),
+            beside_at: None,
+            beside_body: None,
         }
     }
 
@@ -246,6 +265,18 @@ impl Overlay {
         parts
     }
 
+    /// What Guide draws for `shown` and the companion pointing at `tip`, for
+    /// a screenshot.
+    pub fn guide_parts(&self, shown: &Shown, tip: (f64, f64), text: &str) -> Vec<Part> {
+        let ink = ink::picture(shown, self.scale as f64).map(|p| Part {
+            which: Which::End,
+            at: p.at,
+            size: p.size,
+            pixels: p.pixels,
+        });
+        ink.into_iter().chain(self.draw(tip, Mood::Pointing, text)).collect()
+    }
+
     /// The parts for how a request ended, with the tip at `tip`.
     pub fn finish_parts(&self, tip: (f64, f64), ok: bool) -> Vec<Part> {
         let (mood, text) = if ok {
@@ -277,11 +308,92 @@ impl Overlay {
     /// Fly to `mark` (from where the companion is, or from the pointer) and
     /// land there. Returns true while a flight needs `tick`.
     pub fn show(&mut self, mark: &ActionMark) -> bool {
-        let to = (mark.x, mark.y);
-        let from = self.tip.or_else(cursor).unwrap_or(to);
         let parts = self.parts(mark);
+        self.fly((mark.x, mark.y), parts, mark.planned_only)
+    }
+
+    /// Put one of Guide's drawings on screen. Returns true while a flight
+    /// needs `tick` (a pointed-at spot: the companion goes there).
+    pub fn show_ink(&mut self, shown: &Shown) -> bool {
+        match shown {
+            Shown::Point { x, y, label } => {
+                let text = if label.is_empty() {
+                    "Here".to_string()
+                } else {
+                    crate::report::clip(label, 60)
+                };
+                let parts = self.draw((*x, *y), Mood::Pointing, &text);
+                self.fly((*x, *y), parts, true)
+            }
+            Shown::Clear => {
+                self.hide();
+                self.clear_ink();
+                false
+            }
+            other => {
+                if let Some(Picture { at, size, pixels }) = ink::picture(other, self.scale as f64) {
+                    if self.ink.len() >= ink::MAX_KEPT {
+                        destroy(self.ink.remove(0));
+                    }
+                    let hwnd = popup();
+                    put(hwnd, at, size, &pixels);
+                    self.ink.push(hwnd);
+                }
+                false
+            }
+        }
+    }
+
+    pub fn clear_ink(&mut self) {
+        for hwnd in self.ink.drain(..) {
+            destroy(hwnd);
+        }
+    }
+
+    /// One frame of staying beside the pointer, in the colour of `body`.
+    /// Out of the way while the companion shows an action.
+    pub fn follow(&mut self, body: drop::Body) {
+        let Some(pointer) = cursor().filter(|_| self.tip.is_none()) else {
+            self.stop_following();
+            return;
+        };
+        let to = (
+            pointer.0 + overlay::BESIDE.0 * self.scale as f64,
+            pointer.1 + overlay::BESIDE.1 * self.scale as f64,
+        );
+        let at = self.beside_at.map_or(to, |at| overlay::follow(at, to));
+        if self.beside_at == Some(at) && self.beside_body == Some(body) {
+            return;
+        }
+        let k = overlay::UNITS_PX * overlay::BESIDE_SCALE * self.scale;
+        let (ox, oy) = drop::tip_offset(k, true);
+        let corner = ((at.0 - ox as f64).round() as i32, (at.1 - oy as f64).round() as i32);
+        if self.beside_body == Some(body) && self.beside_at.is_some() {
+            move_to(self.beside, corner);
+        } else {
+            let side = drop::canvas(k, true) as i32;
+            let mut style = overlay::style(Mood::Pointing);
+            style.body = body;
+            put(self.beside, corner, (side, side), &drop::pixels(k, style));
+            self.beside_body = Some(body);
+        }
+        self.beside_at = Some(at);
+    }
+
+    pub fn stop_following(&mut self) {
+        if self.beside_at.take().is_some() {
+            hide(self.beside);
+            self.beside_body = None;
+        }
+    }
+
+    /// Fly from where the companion is to `to` and show `parts` (drawn for
+    /// there). `slow` as in dry run, so it can be followed.
+    fn fly(&mut self, to: (f64, f64), parts: Vec<Part>, slow: bool) -> bool {
+        let from = self.tip.or(self.beside_at).or_else(cursor).unwrap_or(to);
+        self.stop_following();
         self.tip = Some(to);
-        let secs = overlay::flight_time(mark.planned_only).as_secs_f64();
+        let secs = overlay::flight_time(slow).as_secs_f64();
         let flies = (from.0 - to.0).hypot(from.1 - to.1) >= 4.0 && secs > 0.0;
         if flies {
             // Drawn for the landing spot, shown where the flight starts.
@@ -418,11 +530,9 @@ impl Overlay {
 
 impl Drop for Overlay {
     fn drop(&mut self) {
-        for hwnd in [self.drop, self.end, self.label] {
-            // SAFETY: destroys our own windows on the thread that made them.
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
+        self.clear_ink();
+        for hwnd in [self.drop, self.end, self.label, self.beside] {
+            destroy(hwnd);
         }
     }
 }

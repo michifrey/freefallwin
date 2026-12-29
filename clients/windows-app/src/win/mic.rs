@@ -1,9 +1,10 @@
 //! Push to talk recording: the default microphone through waveIn, asked for
 //! PCM16 at 24 kHz mono (what the brain takes; Windows converts). Recording
-//! runs on its own thread until `stop`, which returns what was heard.
+//! runs on its own thread until `stop`, which returns what was heard; Live
+//! takes it as it comes with `drain`.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -23,7 +24,12 @@ const WHDR_DONE: u32 = 0x1;
 
 pub struct Recording {
     stop: Arc<AtomicBool>,
-    thread: JoinHandle<Result<Vec<u8>, String>>,
+    heard: Arc<Mutex<Vec<u8>>>,
+    thread: Option<JoinHandle<Result<(), String>>>,
+}
+
+fn take_all(heard: &Mutex<Vec<u8>>) -> Vec<u8> {
+    std::mem::take(&mut *heard.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 impl Recording {
@@ -33,12 +39,18 @@ impl Recording {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let flag = stop.clone();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = heard.clone();
         let thread = std::thread::Builder::new()
             .name("freefall-mic".into())
-            .spawn(move || record(flag, ready_tx))
+            .spawn(move || record(flag, into, ready_tx))
             .map_err(|e| format!("microphone: {e}"))?;
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => Ok(Recording { stop, thread }),
+            Ok(Ok(())) => Ok(Recording {
+                stop,
+                heard,
+                thread: Some(thread),
+            }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
@@ -51,11 +63,24 @@ impl Recording {
     }
 
     /// Stop and return PCM16 little endian, 24 kHz mono.
-    pub fn stop(self) -> Result<Vec<u8>, String> {
+    pub fn stop(mut self) -> Result<Vec<u8>, String> {
         self.stop.store(true, Ordering::SeqCst);
-        self.thread
-            .join()
-            .map_err(|_| "the microphone thread failed".to_string())?
+        if let Some(t) = self.thread.take() {
+            t.join().map_err(|_| "the microphone thread failed".to_string())??;
+        }
+        Ok(take_all(&self.heard))
+    }
+
+    /// What was heard since the last call.
+    pub fn drain(&self) -> Vec<u8> {
+        take_all(&self.heard)
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        // However the recording ends, the microphone goes off.
+        self.stop.store(true, Ordering::SeqCst);
     }
 }
 
@@ -70,7 +95,11 @@ fn mm(what: &str, code: u32) -> Result<(), String> {
     }
 }
 
-fn record(stop: Arc<AtomicBool>, ready: std::sync::mpsc::Sender<Result<(), String>>) -> Result<Vec<u8>, String> {
+fn record(
+    stop: Arc<AtomicBool>,
+    heard: Arc<Mutex<Vec<u8>>>,
+    ready: std::sync::mpsc::Sender<Result<(), String>>,
+) -> Result<(), String> {
     let format = WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
         nChannels: 1,
@@ -106,12 +135,12 @@ fn record(stop: Arc<AtomicBool>, ready: std::sync::mpsc::Sender<Result<(), Strin
         }
         let setup = setup.and_then(|_| mm("start", waveInStart(wave)));
         let _ = ready.send(setup.clone());
-        let mut pcm = Vec::new();
+        let take = |h: &WAVEHDR| take(h, &mut heard.lock().unwrap_or_else(|e| e.into_inner()));
         if setup.is_ok() {
             while !stop.load(Ordering::SeqCst) {
                 for h in headers.iter_mut() {
                     if h.dwFlags & WHDR_DONE != 0 {
-                        take(h, &mut pcm);
+                        take(h);
                         h.dwFlags &= !WHDR_DONE;
                         let _ = waveInAddBuffer(wave, h, size);
                     }
@@ -124,13 +153,13 @@ fn record(stop: Arc<AtomicBool>, ready: std::sync::mpsc::Sender<Result<(), Strin
         let _ = waveInReset(wave);
         for h in headers.iter_mut() {
             if h.dwFlags & WHDR_DONE != 0 {
-                take(h, &mut pcm);
+                take(h);
             }
             let _ = waveInUnprepareHeader(wave, h, size);
         }
         let _ = waveInClose(wave);
         drop(buffers);
-        setup.map(|_| pcm)
+        setup
     }
 }
 
