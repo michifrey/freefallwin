@@ -12,8 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::hotkey::Hotkey;
 
-/// How the app acts. Drive (real pointer and keyboard) stays off until the
-/// app has a consent flow, as in the command line client.
+/// How the app acts.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum AppMode {
@@ -24,6 +23,8 @@ pub enum AppMode {
     Guide,
     /// Acts inside one app (the private app) without moving the pointer.
     Background,
+    /// Uses the real pointer and keyboard. Only once the user allowed it.
+    Drive,
 }
 
 impl AppMode {
@@ -32,6 +33,7 @@ impl AppMode {
             AppMode::DryRun => Mode::DryRun,
             AppMode::Guide => Mode::Guide,
             AppMode::Background => Mode::Background,
+            AppMode::Drive => Mode::Drive,
         }
     }
 
@@ -40,10 +42,11 @@ impl AppMode {
             AppMode::DryRun => "Dry run (show, never act)",
             AppMode::Guide => "Guide (explain, never act)",
             AppMode::Background => "Background (act in the private app)",
+            AppMode::Drive => "Drive (use your pointer and keyboard)",
         }
     }
 
-    pub const ALL: [AppMode; 3] = [AppMode::DryRun, AppMode::Guide, AppMode::Background];
+    pub const ALL: [AppMode; 4] = [AppMode::DryRun, AppMode::Guide, AppMode::Background, AppMode::Drive];
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -70,6 +73,17 @@ pub struct Settings {
     pub seconds: u64,
     /// Show a marker where Freefall is about to act.
     pub show_overlay: bool,
+    /// The Drop stays beside the pointer between requests.
+    pub companion: bool,
+    /// The user turned Drive mode on.
+    pub allow_drive: bool,
+    /// Read replies aloud with the voice of Windows (and play the model's
+    /// own voice in Live).
+    pub speak: bool,
+    /// Keep the last requests in the history.
+    pub keep_history: bool,
+    /// The model for Live. Empty: the brain's own default.
+    pub live_provider: String,
 }
 
 impl Default for Settings {
@@ -86,6 +100,11 @@ impl Default for Settings {
             brain_url: DEFAULT_BRAIN_URL.into(),
             seconds: 120,
             show_overlay: true,
+            companion: true,
+            allow_drive: false,
+            speak: false,
+            keep_history: true,
+            live_provider: String::new(),
         }
     }
 }
@@ -96,6 +115,8 @@ pub enum Request {
     Text(String),
     /// PCM16 little endian, 24 kHz mono.
     Audio(Vec<u8>),
+    /// Live: the microphone and the screen until it is stopped.
+    Live,
 }
 
 impl Settings {
@@ -105,6 +126,9 @@ impl Settings {
             if !spec.is_empty() && !spec.contains(':') {
                 return Err(format!("{what} is vendor:model, for example openai:gpt-6-luna"));
             }
+        }
+        if self.mode == AppMode::Drive && !self.allow_drive {
+            return Err("Drive uses your real mouse and keyboard: allow it in Settings first".into());
         }
         let app = self.private_app.trim();
         if self.mode == AppMode::Background && app.is_empty() {
@@ -140,6 +164,7 @@ impl Settings {
         let (text, audio) = match request {
             Request::Text(t) => (Some(t), None),
             Request::Audio(a) => (None, Some(a)),
+            Request::Live => (None, None),
         };
         Args {
             brain: self.brain_url.clone(),

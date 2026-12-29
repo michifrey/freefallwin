@@ -426,3 +426,130 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+/// Drive mode through the whole client: the real pointer clicks into the
+/// field, the real keyboard types, the pointer presses the button, and the
+/// app's `open` runs only through its opener. The brain's side is played
+/// here (a scripted model never gets Drive).
+#[test]
+fn a_drive_session_clicks_and_types_with_the_real_pointer_and_keyboard() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::protocol::{Envelope, encode};
+    use freefall_client_core::transport::{Incoming, Transport, mem_pair};
+    use serde_json::{Value, json};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    let mut b = win::backends(Some(target), false).unwrap();
+    let trees = Rc::new(RefCell::new(Vec::new()));
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    b.ax = Box::new(RecordingAx {
+        inner: b.ax,
+        trees: trees.clone(),
+        reads: Rc::new(RefCell::new(Vec::new())),
+    });
+    b.capture = Box::new(RecordingCapture {
+        inner: b.capture,
+        frames: frames.clone(),
+    });
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let (client_end, mut brain) = mem_pair();
+    let mut seq = 0;
+    let mut say = |brain: &mut freefall_client_core::transport::MemTransport, kind: &str, data: Value| {
+        seq += 1;
+        brain
+            .send_text(encode(kind, Some("s_1"), seq as f64, seq, &data))
+            .unwrap();
+    };
+    say(
+        &mut brain,
+        "session.created",
+        json!({"session": "s_1", "brain": "freefall/0.2"}),
+    );
+    let mut c = Client::new(cfg, client_end, b);
+    c.start(Duration::from_secs(5)).unwrap();
+    assert!(c.capture_once().unwrap(), "{:?}", c.log);
+
+    let (_, w, h) = *frames.borrow().last().unwrap();
+    let tree = trees.borrow().last().unwrap().clone();
+    let (table, _) = privacy::element_table(&tree, target, [w, h]);
+    let centre = |e: &AxElement| (e.x + e.w / 2, e.y + e.h / 2);
+    let field = centre(table.iter().find(|e| e.role == "field").expect("the Name field"));
+    let button = centre(
+        table
+            .iter()
+            .find(|e| e.title.as_deref() == Some("Press me"))
+            .expect("the button"),
+    );
+    let mut frame_seq = 0;
+    while let Some(m) = brain.recv(Duration::from_millis(20)).unwrap() {
+        if let Incoming::Text(t) = m {
+            let e: Envelope = serde_json::from_str(&t).unwrap();
+            if e.kind == "media.frame.meta" {
+                frame_seq = e.data["seq"].as_u64().unwrap();
+            }
+        }
+    }
+    let lines = [
+        format!("click {} {}", field.0, field.1),
+        "type \"driven by freefall\"".to_string(),
+        format!("click {} {}", button.0, button.1),
+    ];
+    for (i, line) in lines.iter().enumerate() {
+        let cmd = json!({"cmd_id": format!("c{i}"), "line": line, "frame_seq": frame_seq, "mode": "drive"});
+        say(&mut brain, "computer.commands", json!({"cmds": [cmd]}));
+        c.pump(Duration::from_secs(2)).unwrap();
+        let r = c.results.last().unwrap_or_else(|| panic!("no result for {line}"));
+        // SAFETY: a plain query, for the message.
+        let front = unsafe { GetForegroundWindow() };
+        assert!(r.ok, "{line}: {:?} (front {front:?})", r.error);
+        assert_eq!(r.observed.as_ref().unwrap()["via"], json!("hid-events"));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let pressed = fx
+        .out
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the fixture saw no press");
+    assert_eq!(pressed, "pressed name=driven by freefall");
+
+    // A question is open: the next click waits, and Esc twice ends it all.
+    struct Silent;
+    impl freefall_client_core::session::Confirmer for Silent {
+        fn ask(&mut self, _: &str, _: Duration) {}
+        fn answer(&mut self) -> Option<bool> {
+            None
+        }
+        fn close(&mut self) {}
+    }
+    c.set_confirmer(Box::new(Silent));
+    say(
+        &mut brain,
+        "confirm.request",
+        json!({"confirm_id": "k", "summary": "press the button", "countdown_s": 30}),
+    );
+    c.pump(Duration::from_secs(2)).unwrap();
+    let done = c.results.len();
+    let cmd = json!({"cmd_id": "c9", "line": lines[2], "frame_seq": frame_seq, "mode": "drive"});
+    say(&mut brain, "computer.commands", json!({"cmds": [cmd]}));
+    c.pump(Duration::from_millis(500)).unwrap();
+    assert_eq!(c.results.len(), done, "nothing runs while it is open");
+    assert!(fx.out.recv_timeout(Duration::from_millis(500)).is_err());
+}

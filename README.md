@@ -24,11 +24,20 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 
 macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases).
 
-**Windows desktop app (this fork).** `freefall-app.exe` adds what the Windows preview was missing next to the macOS app, in the same look: the orange Drop in the tray, and a panel by the tray (WebView2) with push to talk (hold Ctrl+Space or the microphone button), a field to type requests, the modes, the running request's steps with a Stop button, and Settings for the model and its key (kept in the Windows Credential Manager). Before each action the Drop flies to the spot Freefall is about to click (*Would click* in dry run, *Click* when it acts; the model never sees it). It starts the bundled brain itself. The MSI makes it the Start menu entry **Freefall**. See [clients/windows-app/README.md](clients/windows-app/README.md).
+**Windows desktop app (this fork).** `freefall-app.exe` brings the macOS app to Windows, in the same look:
+
+- **Talk or type.** Hold Ctrl+Space and speak, type in the panel by the tray, or turn on **Live** and just keep talking.
+- **Four modes.** *Dry-run* shows what it would do, *Guide* points at where to click, *Background* works inside one app without touching your pointer, *Drive* uses your mouse and keyboard once you allow it.
+- **It asks first.** Before a risky step the panel shows what is about to happen: *Do it* or *Don't*. No answer means no. Esc twice stops everything.
+- **You see it work.** The orange Drop stays beside your pointer and flies to each spot before Freefall acts there. The model never sees it.
+- **Yours.** Keys live in the Windows Credential Manager, the history stays on your computer, replies can be read aloud by the voice of Windows, and it can start with Windows.
+
+It starts the bundled brain itself, and the MSI makes it the Start menu entry **Freefall**. What has been tested and what is still missing: [clients/windows-app/README.md](clients/windows-app/README.md).
 
 <p>
-  <img src="assets/windows/windows-panel.png" alt="Freefall's panel on Windows: the Drop and status, a request field with a microphone button, the modes and the switch Show where Freefall acts." width="280">
-  <img src="assets/windows/windows-marker-dry.png" alt="On Windows in dry run, the orange Drop points at the button Freefall is about to press, labelled Would click." width="380">
+  <img src="assets/windows/windows-panel.png" alt="Freefall's panel on Windows: the Drop and status, a Live button, a request field with a microphone button, the four modes and the switch Show where Freefall acts." width="250">
+  <img src="assets/windows/windows-confirm.png" alt="The panel asking before a risky step, with a countdown and the buttons Don't and Do it." width="250">
+  <img src="assets/windows/windows-marker-guide.png" alt="In Guide on Windows, a box around a button and the orange Drop pointing at it, saying what to press." width="330">
 </p>
 
 <p>

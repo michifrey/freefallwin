@@ -6,6 +6,8 @@
 //! told whether one is saved, and a key typed into it goes straight to the
 //! Windows Credential Manager.
 
+use std::time::{Duration, Instant};
+
 use freefall_client_core::safety::{UserEvent, UserEventKind};
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +29,20 @@ pub enum FromPage {
     TalkUp,
     /// Stop the running request (as Esc twice).
     Stop,
+    /// Start Live (Stop ends it).
+    Live,
+    /// The answer to the question with this id.
+    Confirm {
+        id: u64,
+        approve: bool,
+    },
+    /// The History view opened: send it the entries.
+    History,
+    HistoryClear,
+    /// Ask a past request again, in dry run.
+    Replay {
+        id: u64,
+    },
     Mode {
         mode: AppMode,
     },
@@ -50,6 +66,49 @@ pub enum FromPage {
     },
 }
 
+impl FromPage {
+    /// Whether this still counts while a request runs. The agent may be
+    /// using the real pointer then, so nothing it could click in the panel
+    /// may change what it is allowed to do.
+    pub fn while_working(&self) -> bool {
+        !matches!(
+            self,
+            FromPage::Mode { .. }
+                | FromPage::Overlay { .. }
+                | FromPage::Save { .. }
+                | FromPage::ForgetKey { .. }
+                | FromPage::HistoryClear
+        )
+    }
+}
+
+/// How long a question must be on screen before "Do it" counts: a click that
+/// was already on its way never approves it.
+pub const ARM_AFTER: Duration = Duration::from_millis(600);
+
+/// A question to the user about a risky step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    pub id: u64,
+    pub summary: String,
+    pub asked: Instant,
+    pub wait: Duration,
+    pub answer: Option<bool>,
+}
+
+impl Question {
+    /// Take the user's answer. No always counts; yes only once the question
+    /// has been readable for a moment, and only for this question.
+    pub fn take(&mut self, id: u64, approve: bool, now: Instant) -> bool {
+        let armed = now.saturating_duration_since(self.asked) >= ARM_AFTER;
+        if id != self.id || self.answer.is_some() || (approve && !armed) {
+            return false;
+        }
+        self.answer = Some(approve);
+        true
+    }
+}
+
 /// Parse one message from the page. Anything else is refused.
 pub fn parse(json: &str) -> Result<FromPage, String> {
     serde_json::from_str(json).map_err(|e| format!("panel message: {e}"))
@@ -67,6 +126,13 @@ pub struct SettingsForm {
     pub stt_language: String,
     pub talk_hotkey: String,
     pub ask_hotkey: String,
+    pub live_provider: String,
+    pub allow_drive: bool,
+    pub speak: bool,
+    pub companion: bool,
+    pub keep_history: bool,
+    /// Start with Windows (kept in the registry, not in the settings).
+    pub autostart: bool,
 }
 
 /// A key to save: the provider's variable and the key.
@@ -82,6 +148,14 @@ pub fn apply_form(current: &Settings, form: &SettingsForm) -> Result<(Settings, 
     s.stt_language = form.stt_language.trim().to_string();
     s.talk_hotkey = form.talk_hotkey.trim().to_string();
     s.ask_hotkey = form.ask_hotkey.trim().to_string();
+    s.live_provider = form.live_provider.trim().to_string();
+    s.allow_drive = form.allow_drive;
+    s.speak = form.speak;
+    s.companion = form.companion;
+    s.keep_history = form.keep_history;
+    if s.mode == AppMode::Drive && !s.allow_drive {
+        s.mode = AppMode::DryRun;
+    }
     if s.mode == AppMode::Background && s.private().is_none() {
         s.mode = AppMode::DryRun; // background needs the app it acts in
     }
@@ -113,6 +187,11 @@ pub struct Task {
     pub ok: bool,
     /// The result, once it ended.
     pub result: String,
+    /// What Freefall said, a line per reply (in Live, its latest words).
+    pub answer: String,
+    /// Live: what it heard you say last.
+    pub heard: String,
+    pub live: bool,
 }
 
 impl Task {
@@ -137,13 +216,30 @@ impl Task {
         });
     }
 
+    /// Freefall said something.
+    pub fn say(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        if !self.answer.is_empty() {
+            self.answer.push('\n');
+        }
+        self.answer.push_str(text);
+    }
+
     /// The request ended: every step is done, and the result says how.
     pub fn finish(&mut self, ok: bool, result: &str, at: f64) {
         for s in &mut self.steps {
             s.state = "done";
         }
         self.steps.push(Step {
-            text: result.to_string(),
+            // The answer is on the card already.
+            text: if ok && !self.answer.is_empty() {
+                "Done".into()
+            } else {
+                result.to_string()
+            },
             state: if ok { "done" } else { "failed" },
             at,
         });
@@ -189,6 +285,18 @@ pub struct ProviderView {
     pub key_saved: bool,
 }
 
+/// The open question, as the page shows it.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct ConfirmView {
+    pub id: u64,
+    pub summary: String,
+    /// Seconds left, and in all.
+    pub left: f64,
+    pub total: f64,
+    /// Milliseconds until "Do it" can be clicked.
+    pub arm_ms: u64,
+}
+
 /// Everything the page draws.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct View {
@@ -208,6 +316,9 @@ pub struct View {
     pub note: String,
     pub note_error: bool,
     pub show_overlay: bool,
+    /// Something runs: settings wait until it is done.
+    pub locked: bool,
+    pub confirm: Option<ConfirmView>,
     pub settings: SettingsForm,
     pub providers: Vec<ProviderView>,
 }
@@ -217,14 +328,16 @@ pub fn mode_title(m: AppMode) -> &'static str {
         AppMode::DryRun => "Dry-run",
         AppMode::Guide => "Guide",
         AppMode::Background => "Background",
+        AppMode::Drive => "Drive",
     }
 }
 
 pub fn mode_note(m: AppMode) -> &'static str {
     match m {
         AppMode::DryRun => "Shows what it would do. Nothing is clicked.",
-        AppMode::Guide => "Explains how to do it. Never acts.",
+        AppMode::Guide => "Shows you where to click. Never acts.",
         AppMode::Background => "Works inside the private app. Your pointer stays put.",
+        AppMode::Drive => "Uses your mouse and keyboard. Esc twice stops it.",
     }
 }
 
@@ -237,12 +350,25 @@ pub struct Facts<'a> {
     pub task: Option<&'a Task>,
     pub elapsed: f64,
     pub note: Option<(&'a str, bool)>,
+    pub question: Option<&'a Question>,
+    pub autostart: bool,
     /// Whether a key is saved for each provider's variable.
     pub key_saved: &'a dyn Fn(&str) -> bool,
 }
 
 pub fn view(f: &Facts) -> View {
+    let now = Instant::now();
+    let confirm = f.question.filter(|q| q.answer.is_none()).map(|q| ConfirmView {
+        id: q.id,
+        summary: q.summary.clone(),
+        left: (q.asked + q.wait).saturating_duration_since(now).as_secs_f64(),
+        total: q.wait.as_secs_f64(),
+        arm_ms: (q.asked + ARM_AFTER).saturating_duration_since(now).as_millis() as u64,
+    });
+    let live = f.task.is_some_and(|t| t.live && t.running);
     let (status, tone) = match f.phase {
+        _ if confirm.is_some() => ("Waiting for you", "busy"),
+        Phase::Working if live => ("Live", "listen"),
         Phase::Starting => ("Starting", "off"),
         Phase::Idle => ("Ready", "ready"),
         Phase::Recording => ("Listening", "listen"),
@@ -259,7 +385,11 @@ pub fn view(f: &Facts) -> View {
                 id: m,
                 title: mode_title(m),
                 note: mode_note(m),
-                enabled: m != AppMode::Background || s.private().is_some(),
+                enabled: match m {
+                    AppMode::Background => s.private().is_some(),
+                    AppMode::Drive => s.allow_drive,
+                    _ => true,
+                },
             })
             .collect(),
         talk_key: f.talk_key.clone(),
@@ -271,6 +401,8 @@ pub fn view(f: &Facts) -> View {
         note: f.note.map(|(n, _)| n.to_string()).unwrap_or_default(),
         note_error: f.note.is_some_and(|(_, e)| e),
         show_overlay: s.show_overlay,
+        locked: f.phase == Phase::Working,
+        confirm,
         settings: SettingsForm {
             provider: providers::index_for(&s.provider),
             model: s.provider.clone(),
@@ -279,6 +411,12 @@ pub fn view(f: &Facts) -> View {
             stt_language: s.stt_language.clone(),
             talk_hotkey: s.talk_hotkey.clone(),
             ask_hotkey: s.ask_hotkey.clone(),
+            live_provider: s.live_provider.clone(),
+            allow_drive: s.allow_drive,
+            speak: s.speak,
+            companion: s.companion,
+            keep_history: s.keep_history,
+            autostart: f.autostart,
         },
         providers: PROVIDERS
             .iter()
@@ -339,9 +477,9 @@ mod tests {
         );
         assert!(parse(r#"{"type":"run_shell","cmd":"x"}"#).is_err());
         assert!(parse("not json").is_err());
-        assert!(
-            parse(r#"{"type":"mode","mode":"drive"}"#).is_err(),
-            "no Drive mode in the app"
+        assert_eq!(
+            parse(r#"{"type":"confirm","id":3,"approve":true}"#),
+            Ok(FromPage::Confirm { id: 3, approve: true })
         );
     }
 
@@ -354,7 +492,68 @@ mod tests {
             stt_language: s.stt_language.clone(),
             talk_hotkey: s.talk_hotkey.clone(),
             ask_hotkey: s.ask_hotkey.clone(),
+            companion: s.companion,
+            keep_history: s.keep_history,
+            ..SettingsForm::default()
         }
+    }
+
+    #[test]
+    fn drive_needs_the_users_switch() {
+        let s = Settings::default();
+        let drive = Settings {
+            mode: AppMode::Drive,
+            ..s.clone()
+        };
+        assert!(drive.validate().is_err(), "off by default");
+        let mut f = form(&s);
+        f.allow_drive = true;
+        let allowed = apply_form(&s, &f).unwrap().0;
+        assert!(
+            allowed.allow_drive && allowed.mode == AppMode::DryRun,
+            "allowed, not chosen"
+        );
+        let drive = Settings {
+            mode: AppMode::Drive,
+            ..allowed
+        };
+        assert!(drive.validate().is_ok());
+        f.allow_drive = false;
+        assert_eq!(apply_form(&drive, &f).unwrap().0.mode, AppMode::DryRun);
+    }
+
+    #[test]
+    fn nothing_clicked_during_a_request_changes_the_rules() {
+        for m in [
+            r#"{"type":"mode","mode":"drive"}"#,
+            r#"{"type":"save","form":{"allow_drive":true}}"#,
+            r#"{"type":"forget_key","provider":0}"#,
+            r#"{"type":"history_clear"}"#,
+        ] {
+            assert!(!parse(m).unwrap().while_working(), "{m}");
+        }
+        for m in [r#"{"type":"stop"}"#, r#"{"type":"confirm","id":1,"approve":false}"#] {
+            assert!(parse(m).unwrap().while_working(), "{m}");
+        }
+    }
+
+    #[test]
+    fn a_yes_counts_only_for_a_question_the_user_could_read() {
+        let asked = Instant::now();
+        let new = || Question {
+            id: 7,
+            summary: "click Send".into(),
+            asked,
+            wait: Duration::from_secs(20),
+            answer: None,
+        };
+        let later = asked + ARM_AFTER;
+        assert!(!new().take(7, true, asked), "too soon");
+        assert!(!new().take(6, true, later), "another question");
+        assert!(new().take(7, false, asked), "no always counts");
+        let mut q = new();
+        assert!(q.take(7, true, later));
+        assert!(!q.take(7, false, later), "answered once");
     }
 
     #[test]
@@ -419,8 +618,11 @@ mod tests {
             task: Some(&task),
             elapsed: 1.5,
             note: None,
+            question: None,
+            autostart: false,
             key_saved: &saved,
         });
+        assert!(v.locked && v.confirm.is_none());
         assert_eq!((v.status.as_str(), v.tone, v.can_ask), ("Working", "busy", false));
         assert_eq!(v.settings.key, "");
         assert!(v.providers[0].key_saved && !v.providers[1].key_saved);

@@ -61,11 +61,11 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+Drive mode needs the user's consent and someone to answer the brain's
+questions, which the headless binary does not have, so `freefall-windows`
+refuses `--mode drive`. The desktop app (`../windows-app`) has both and runs
+Drive through these same backends. `tests/e2e_windows.rs` drives the fixture
+app with the real pointer and keyboard on the Windows runner.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms

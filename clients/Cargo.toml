@@ -32,6 +32,11 @@ tungstenite = { version = "=0.30.0", default-features = false, features = ["hand
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode", "perf"] }
 fancy-regex = { version = "=0.20.2", default-features = false, features = ["std", "unicode", "perf"] }
 
+# Proof that the desktop app started its brain (core/src/owner.rs):
+# RustCrypto's SHA-256, and random bytes from the operating system.
+sha2 = { version = "=0.11.3", default-features = false }
+getrandom = "=0.4.4"
+
 [profile.release]
 lto = true
 codegen-units = 1

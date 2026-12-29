@@ -35,6 +35,8 @@ pub const END_SCALE: f32 = 0.6;
 pub enum Mood {
     /// On its way, or about to act (`planned_only`: dry run, it only shows).
     Acting { planned_only: bool },
+    /// Guide: showing the user a spot.
+    Pointing,
     /// The request finished.
     Done,
     /// The request stopped with an error.
@@ -44,7 +46,7 @@ pub enum Mood {
 /// How the Drop is drawn for `mood`.
 pub fn style(mood: Mood) -> Style {
     let (body, glyph) = match mood {
-        Mood::Acting { .. } => (Body::CANOPY, Glyph::None),
+        Mood::Acting { .. } | Mood::Pointing => (Body::CANOPY, Glyph::None),
         Mood::Done => (Body::CANOPY, Glyph::Check),
         Mood::Failed => (Body::CUTAWAY, Glyph::Bang),
     };
@@ -60,7 +62,7 @@ pub fn style(mood: Mood) -> Style {
 /// for done, red for an error (the macOS status colours).
 pub fn dot(mood: Mood) -> [u8; 3] {
     match mood {
-        Mood::Acting { planned_only: true } => palette::SKY,
+        Mood::Acting { planned_only: true } | Mood::Pointing => palette::SKY,
         Mood::Acting { planned_only: false } => palette::CANOPY,
         Mood::Done => palette::LANDED,
         Mood::Failed => palette::CUTAWAY,
@@ -80,6 +82,22 @@ pub fn label(mark: &ActionMark) -> String {
         c.next()
             .map(|f| f.to_uppercase().chain(c).collect())
             .unwrap_or_default()
+    }
+}
+
+/// The companion beside the pointer: where its tip rests, in points.
+pub const BESIDE: (f64, f64) = (18.0, 20.0);
+/// Its size there, as a share of the companion.
+pub const BESIDE_SCALE: f32 = 0.62;
+
+/// One frame of following: a share of the way from `at` to `to`, and there
+/// once it is close.
+pub fn follow(at: (f64, f64), to: (f64, f64)) -> (f64, f64) {
+    let (dx, dy) = (to.0 - at.0, to.1 - at.1);
+    if dx.hypot(dy) < 0.75 {
+        to
+    } else {
+        (at.0 + dx * 0.28, at.1 + dy * 0.28)
     }
 }
 
@@ -129,6 +147,15 @@ mod tests {
         );
         assert!(lead_time(true) > lead_time(false));
         assert!(flight_time(false) < lead_time(false));
+    }
+
+    #[test]
+    fn the_companion_catches_up_with_the_pointer() {
+        let mut at = (0.0, 0.0);
+        for _ in 0..40 {
+            at = follow(at, (300.0, 200.0));
+        }
+        assert_eq!(at, (300.0, 200.0));
     }
 
     #[test]

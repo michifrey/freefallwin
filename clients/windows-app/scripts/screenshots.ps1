@@ -32,6 +32,7 @@ public static class W {
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extra);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);
     public delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
@@ -88,6 +89,18 @@ function Save-Window([IntPtr]$h, [string]$name, [int]$pad = 0) {
     Write-Host "saved $name.png"
 }
 
+# A left click at ($x, $y) in the window, at 96 dpi; a negative $y counts from
+# its bottom edge.
+function Click-In([IntPtr]$h, [int]$x, [int]$y) {
+    $r = [W]::Frame($h)
+    $top = if ($y -lt 0) { $r.B + $y } else { $r.T + $y }
+    [void][W]::SetCursorPos($r.L + $x, $top)
+    Start-Sleep -Milliseconds 150
+    [W]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+    [W]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 700
+}
+
 # Lay the marker parts in $dir over $bmp, whose top left is at ($ox, $oy) on screen.
 function Add-Marker($bmp, [int]$ox, [int]$oy, [string]$dir) {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -124,9 +137,9 @@ try {
     Start-Sleep -Milliseconds 800
     Save-Window $menu 'tray-menu'
 
-    # Settings, chosen in that menu: the sixth item (Ask, three modes, the
-    # marker, Settings), keyed in as the menu's own loop reads them.
-    for ($i = 0; $i -lt 6; $i++) {
+    # Settings, chosen in that menu: the eighth item (Ask, Live, four modes,
+    # the marker, Settings), keyed in as the menu's own loop reads them.
+    for ($i = 0; $i -lt 8; $i++) {
         [void][W]::PostMessageW($menu, $WM_KEYDOWN, [IntPtr]$VK_DOWN, [IntPtr]::Zero)
         Start-Sleep -Milliseconds 150
     }
@@ -137,6 +150,10 @@ try {
     [void][W]::SetForegroundWindow($panel)
     Start-Sleep -Milliseconds 1500
     Save-Window $panel 'settings'
+    Click-In $panel 180 70    # the General tab
+    Save-Window $panel 'settings-general'
+    Click-In $panel 290 70    # the Safety tab
+    Save-Window $panel 'settings-safety'
     [System.Windows.Forms.SendKeys]::SendWait('{ESC}')   # back to the main view
     Start-Sleep -Milliseconds 300
     [System.Windows.Forms.SendKeys]::SendWait('{ESC}')   # and away
@@ -156,6 +173,14 @@ try {
     Start-Sleep -Seconds 6
     $panel = Wait-Window 'FreefallPanel' '' 2
     Save-Window $panel 'panel-task'
+
+    # History, opened with the link at the bottom of the panel, and the
+    # request that just ran.
+    Click-In $panel 262 -21
+    Click-In $panel 150 134
+    Save-Window $panel 'history'
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Start-Sleep -Milliseconds 300
     [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
     Start-Sleep -Milliseconds 500
 
@@ -180,10 +205,11 @@ try {
     for ($i = 0; $i -lt 20; $i++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
     $centre = $add.PointToScreen((New-Object System.Drawing.Point ([int]($add.Width / 2)), ([int]($add.Height / 2))))
     $r = [W]::Frame($f.Handle)
-    foreach ($kind in @('dry', 'act')) {
+    foreach ($kind in @('dry', 'act', 'guide')) {
         $dir = Join-Path $Out "marker-$kind"
         $partArgs = @($dir, $centre.X, $centre.Y)
         if ($kind -eq 'act') { $partArgs += '--act' }
+        if ($kind -eq 'guide') { $partArgs += @('--guide', ($add.Width + 14), ($add.Height + 14)) }
         & $Parts @partArgs
         if ($LASTEXITCODE -ne 0) { throw "marker_parts failed" }
         [System.Windows.Forms.Application]::DoEvents()

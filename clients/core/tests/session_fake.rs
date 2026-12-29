@@ -1042,3 +1042,172 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+// ---------------------------------------------- asking, showing, proving
+
+use freefall_client_core::session::Confirmer;
+use freefall_client_core::show::Shown;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[derive(Default)]
+struct Asked {
+    questions: Vec<String>,
+    answer: Option<bool>,
+    closed: usize,
+}
+
+struct TestConfirmer(Rc<RefCell<Asked>>);
+
+impl Confirmer for TestConfirmer {
+    fn ask(&mut self, summary: &str, _: Duration) {
+        self.0.borrow_mut().questions.push(summary.into());
+    }
+    fn answer(&mut self) -> Option<bool> {
+        self.0.borrow().answer
+    }
+    fn close(&mut self) {
+        let mut a = self.0.borrow_mut();
+        a.answer = None;
+        a.closed += 1;
+    }
+}
+
+fn asking(c: &mut Client<MemTransport>) -> Rc<RefCell<Asked>> {
+    let asked = Rc::new(RefCell::new(Asked::default()));
+    c.set_confirmer(Box::new(TestConfirmer(asked.clone())));
+    asked
+}
+
+fn question(countdown: f64) -> Value {
+    json!({"confirm_id": "k1", "cmd_id": "c9", "summary": "click Delete", "countdown_s": countdown})
+}
+
+#[test]
+fn a_question_waits_for_the_user_and_holds_every_command() {
+    let (mut c, mut brain, h) = drive_session();
+    let asked = asking(&mut c);
+    brain.say("confirm.request", question(60.0));
+    c.pump(T).unwrap();
+    assert_eq!(asked.borrow().questions, ["click Delete"]);
+    // The agent cannot click its own question away.
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", "click 1 1")]}));
+    c.pump(T).unwrap();
+    c.pump(Duration::from_millis(5)).unwrap();
+    assert!(h.posted.borrow().is_empty(), "nothing runs while it is open");
+    assert!(brain.idle());
+    // The user's own click on the card is no takeover.
+    assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Ignore);
+    asked.borrow_mut().answer = Some(true);
+    c.pump(Duration::from_millis(5)).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    assert_eq!(
+        brain.expect("computer.command.results")["results"][0]["ok"],
+        json!(true)
+    );
+    assert!(!h.posted.borrow().is_empty());
+    assert_eq!(asked.borrow().closed, 1);
+}
+
+#[test]
+fn no_answer_a_stop_and_a_withdrawn_step_all_mean_no() {
+    let no = json!({"confirm_id": "k1", "approved": false});
+    // Time is up.
+    let (mut c, mut brain, _) = drive_session();
+    asking(&mut c);
+    brain.say("confirm.request", question(0.0));
+    c.pump(T).unwrap();
+    c.pump(Duration::from_millis(5)).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), no);
+    // Esc twice, even with a yes waiting.
+    let (mut c, mut brain, _) = drive_session();
+    let asked = asking(&mut c);
+    brain.say("confirm.request", question(60.0));
+    c.pump(T).unwrap();
+    asked.borrow_mut().answer = Some(true);
+    c.on_user_event(esc(1.0)).unwrap();
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    assert_eq!(brain.expect("confirm.reply"), no);
+    // The brain took the step back.
+    let (mut c, mut brain, _) = drive_session();
+    asking(&mut c);
+    brain.say("confirm.request", question(60.0));
+    c.pump(T).unwrap();
+    brain.say("computer.safety.finished", json!({"cmd_id": "c9", "withdrawn": true}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), no);
+}
+
+#[test]
+fn guide_lines_reach_the_screen_and_never_the_input() {
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let sink = shown.clone();
+    c.set_show_observer(Box::new(move |s| sink.borrow_mut().push(s.clone())));
+    let said = Rc::new(RefCell::new(Vec::new()));
+    let hear = said.clone();
+    c.set_say_observer(Box::new(move |s| hear.borrow_mut().push(s.to_string())));
+    let line = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "guide"});
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([line("c1", r#"point 10 10 "Here""#), line("c2", "circle 99999 1 2")]),
+    );
+    assert_eq!((&r[0]["ok"], &r[1]["ok"]), (&json!(true), &json!(false)));
+    assert!(matches!(&shown.borrow()[..], [Shown::Point { label, .. }] if label == "Here"));
+    assert!(h.posted.borrow().is_empty());
+    brain.say("say", json!({"text": "Click the button."}));
+    c.pump(T).unwrap();
+    assert_eq!(*said.borrow(), ["Click the button."]);
+}
+
+#[test]
+fn drive_opens_only_with_an_opener_and_only_the_named_thing() {
+    let (mut c, mut brain, _) = drive_session();
+    let r = command(&mut brain, &mut c, json!([cmd("c1", r#"open "Notepad""#)]));
+    assert_eq!(r[0]["ok"], json!(false));
+    c.set_opener(Box::new(|name| {
+        assert_eq!(name, "Notepad");
+        Ok("launch")
+    }));
+    let r = command(&mut brain, &mut c, json!([cmd("c2", r#"open "Notepad""#)]));
+    assert_eq!(r[0]["observed"]["via"], json!("launch"));
+}
+
+#[test]
+fn a_brain_that_cannot_prove_the_token_is_refused() {
+    let (client_end, brain_end) = mem_pair();
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.owner_token = Some("t".repeat(64));
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+    let e = c.start(Duration::from_secs(1)).unwrap_err();
+    assert!(e.contains("not the one Freefall started"), "{e}");
+    let create = brain.expect("session.create");
+    assert_eq!(create["owner_proof"].as_str().unwrap().len(), 64);
+    assert!(!create.to_string().contains(&"t".repeat(64)), "the token stays here");
+}
+
+#[test]
+fn the_agents_voice_is_kept_until_the_user_talks_over_it() {
+    use freefall_client_core::media::{self, MediaKind};
+    let (mut c, mut brain, _) = session(Mode::Background, false);
+    brain
+        .0
+        .send_binary(media::encode(MediaKind::VoiceOut, 1.0, 0, &[1, 2, 3, 4]))
+        .unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(c.voice, [1, 2, 3, 4]);
+    brain.say(
+        "live.activity",
+        json!({"who": "agent", "active": false, "interrupted": true}),
+    );
+    c.pump(T).unwrap();
+    assert!(c.voice.is_empty());
+}
