@@ -19,7 +19,7 @@ serde_json.workspace = true
 
 # The same pinned projection as the Windows client (see ../windows/Cargo.toml).
 [target.'cfg(windows)'.dependencies.windows]
-version = "=0.62.2"
+version = "=0.101.0"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
