@@ -430,7 +430,7 @@ function renderConfirm(c) {
 function tickConfirm() {
   if (!question) return;
   const now = performance.now(), left = Math.max(0, question.end - now);
-  $("approve").disabled = now < question.arm;
+  $("approve").disabled = now < question.arm || left === 0;
   $("confirm-bar").style.transform = "scaleX(" + left / question.total + ")";
   $("confirm-hint").textContent = "No answer in " + Math.ceil(left / 1000) + " s means no.";
 }

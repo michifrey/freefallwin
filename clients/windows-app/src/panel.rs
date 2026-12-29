@@ -98,10 +98,12 @@ pub struct Question {
 
 impl Question {
     /// Take the user's answer. No always counts; yes only once the question
-    /// has been readable for a moment, and only for this question.
+    /// has been readable for a moment, before its time is up, and only for
+    /// this question.
     pub fn take(&mut self, id: u64, approve: bool, now: Instant) -> bool {
-        let armed = now.saturating_duration_since(self.asked) >= ARM_AFTER;
-        if id != self.id || self.answer.is_some() || (approve && !armed) {
+        let age = now.saturating_duration_since(self.asked);
+        let in_time = age >= ARM_AFTER && age < self.wait;
+        if id != self.id || self.answer.is_some() || (approve && !in_time) {
             return false;
         }
         self.answer = Some(approve);
@@ -550,6 +552,9 @@ mod tests {
         let later = asked + ARM_AFTER;
         assert!(!new().take(7, true, asked), "too soon");
         assert!(!new().take(6, true, later), "another question");
+        let end = asked + new().wait;
+        assert!(!new().take(7, true, end), "time is up");
+        assert!(new().take(7, false, end), "no still counts");
         assert!(new().take(7, false, asked), "no always counts");
         let mut q = new();
         assert!(q.take(7, true, later));
