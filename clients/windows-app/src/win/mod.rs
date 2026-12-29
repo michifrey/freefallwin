@@ -30,7 +30,7 @@ use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARA
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, HBRUSH};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
@@ -69,6 +69,7 @@ const TIMER_MARK: usize = 2;
 const TIMER_FLY: usize = 3;
 const TIMER_FOLLOW: usize = 4;
 const TIMER_INK: usize = 5;
+const TIMER_QUIT: usize = 6;
 /// Shorter than this is a tap, not speech.
 const MIN_TALK: Duration = Duration::from_millis(300);
 /// The brain transcribes at most 60 s at a time.
@@ -100,7 +101,12 @@ struct Shared {
     /// The open question about a risky step.
     question: Option<ui::Question>,
     questions: u64,
+    /// The newest start of the brain; an older one still waiting is skipped.
+    generation: u64,
 }
+
+/// Held while a brain starts: one at a time, since they share a port.
+static BRAIN_START: Mutex<()> = Mutex::new(());
 
 enum Said {
     Reply(String),
@@ -241,6 +247,8 @@ struct App {
     shared: Arc<Mutex<Shared>>,
     generation: u64,
     taskbar_created: u32,
+    /// The user quit while a request ran: the app ends once that has let go.
+    quitting: bool,
 }
 
 thread_local! {
@@ -255,6 +263,28 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 fn lock(shared: &Arc<Mutex<Shared>>) -> std::sync::MutexGuard<'_, Shared> {
     shared.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// End the app. A running request stops first: only its session can let go
+/// of the keys and buttons the agent holds in Drive.
+fn quit(hwnd: HWND) {
+    let wait = with_app(|a| {
+        if a.phase != Phase::Working || a.quitting {
+            return false;
+        }
+        a.quitting = true;
+        a.stop.store(true, Ordering::SeqCst);
+        a.panel.hide();
+        // SAFETY: a timer on our own window, for a request that does not end.
+        unsafe { SetTimer(Some(hwnd), TIMER_QUIT, 3000, None) != 0 }
+    });
+    if wait != Some(true) {
+        // SAFETY: ends our own window, outside the app borrow, so that
+        // WM_DESTROY can end the loop.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
 }
 
 fn message_box(text: &str, error: bool) {
@@ -279,6 +309,19 @@ fn ask_box(summary: &str) -> bool {
             w!("Freefall asks"),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND,
         ) == IDYES
+    }
+}
+
+/// The question is over: close its message box, which answers no.
+fn close_ask_box() {
+    // SAFETY: a lookup by class and title, checked to be a window of this
+    // thread before it is ended.
+    unsafe {
+        if let Ok(b) = FindWindowW(w!("#32770"), w!("Freefall asks"))
+            && GetWindowThreadProcessId(b, None) == GetCurrentThreadId()
+        {
+            let _ = EndDialog(b, IDNO.0 as isize);
+        }
     }
 }
 
@@ -434,6 +477,7 @@ unsafe fn start() -> Result<(), String> {
             shared: Arc::new(Mutex::new(Shared::default())),
             generation: 0,
             taskbar_created,
+            quitting: false,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with_app(|app| {
@@ -704,9 +748,10 @@ impl App {
                 // SAFETY: plain query.
                 let front = unsafe { GetForegroundWindow() };
                 self.front = (front != self.panel.hwnd()).then_some(front);
+                // The card is on the main view, whatever the panel shows now.
+                self.post_view(serde_json::json!({ "open": "main" }));
                 if !self.panel.visible() {
                     self.panel_popped = true;
-                    self.post_view(serde_json::json!({ "open": "main" }));
                     self.panel.show_quietly();
                 }
                 self.speech.hush();
@@ -716,13 +761,15 @@ impl App {
         None
     }
 
-    /// After a question: put the panel away if it came up for it (always in
-    /// Drive, whose keys go to the window in front) and bring back the
-    /// window that was in front.
+    /// After a question: put the panel away if it came up for it (always
+    /// while Drive runs, whose keys go to the window in front) and bring back
+    /// the window that was in front. When that was the panel itself, Windows
+    /// activates the next one as the panel goes.
     fn step_aside(&mut self) {
         let front = self.front.take();
         let popped = std::mem::take(&mut self.panel_popped);
-        if popped || (self.task_mode == AppMode::Drive && self.panel.visible() && front.is_some()) {
+        let driving = self.phase == Phase::Working && self.task_mode == AppMode::Drive;
+        if popped || (driving && self.panel.visible()) {
             self.panel.hide();
             if let Some(front) = front {
                 // SAFETY: we are in front after the user's click; hand back.
@@ -810,7 +857,12 @@ impl App {
         let settings = self.settings.clone();
         let shared = self.shared.clone();
         let hwnd = self.hwnd.0 as isize;
+        lock(&shared).generation = generation;
         std::thread::spawn(move || {
+            let _one = BRAIN_START.lock().unwrap_or_else(|e| e.into_inner());
+            if lock(&shared).generation != generation {
+                return; // a newer start is waiting its turn
+            }
             // The brain we started before stops first and frees its port.
             let old = {
                 let mut s = lock(&shared);
@@ -1096,7 +1148,9 @@ impl App {
             match s {
                 Said::Reply(text) => {
                     t.say(&text);
+                    // Not in Live: the open microphone would hear it.
                     if self.settings.speak
+                        && !t.live
                         && let Err(e) = self.speech.say(&text)
                     {
                         self.log.write(&applog::stamp(), &[e]);
@@ -1577,12 +1631,7 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
                 _ => a.say_busy(),
             });
         }
-        MENU_QUIT => {
-            // SAFETY: ends our own window; WM_DESTROY ends the loop.
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-        }
+        MENU_QUIT => quit(hwnd),
         id if (MENU_MODE..MENU_MODE + AppMode::ALL.len()).contains(&id) => {
             with_app(|a| a.set_mode(AppMode::ALL[id - MENU_MODE]));
         }
@@ -1646,7 +1695,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     let yes = ask_box(&q.summary);
                     with_app(|a| a.answer(q.id, yes));
                 }
-                Some(None) => {}
+                Some(None) => close_ask_box(),
             }
             Some(())
         }
@@ -1664,6 +1713,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             Some(())
         }
+        WM_TIMER if wparam.0 == TIMER_QUIT => {
+            quit(hwnd);
+            Some(())
+        }
         WM_TIMER if wparam.0 == TIMER_TALK => {
             with_app(|a| a.on_talk_timer());
             Some(())
@@ -1677,11 +1730,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         panel::WM_PANEL => {
             match with_app(|a| a.on_panel()) {
                 None => retry(hwnd, msg, wparam, lparam),
-                // SAFETY: ends our own window, outside the app borrow, so
-                // WM_DESTROY can end the loop.
-                Some(true) => unsafe {
-                    let _ = DestroyWindow(hwnd);
-                },
+                Some(true) => quit(hwnd),
                 Some(false) => {}
             }
             Some(())
@@ -1695,8 +1744,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             None
         }
         WM_DONE => {
-            if with_app(|a| a.on_done()).is_none() {
-                retry(hwnd, msg, wparam, lparam);
+            match with_app(|a| {
+                a.on_done();
+                a.quitting
+            }) {
+                None => retry(hwnd, msg, wparam, lparam),
+                Some(true) => quit(hwnd),
+                Some(false) => {}
             }
             Some(())
         }

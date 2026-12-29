@@ -23,7 +23,7 @@ pub fn notice(lines: &[String], outcome: &Result<(), String>) -> Notice {
             false,
         ),
         // The user said no, or did not answer: their choice, not an error.
-        Err(_) if lines.iter().any(|l| l.contains("confirm answered: false")) => (
+        Err(e) if e == "task stopped" && lines.iter().any(|l| l.contains("confirm answered: false")) => (
             "Freefall stopped".to_string(),
             "It needed your OK for a step and did not get it, so it did not do it.".to_string(),
             false,
@@ -107,6 +107,12 @@ mod tests {
     fn a_declined_step_is_no_error() {
         let n = notice(&l(&["log: confirm answered: false"]), &Err("task stopped".into()));
         assert_eq!((n.title.as_str(), n.error), ("Freefall stopped", false));
+        // What went wrong later is still an error.
+        let n = notice(
+            &l(&["log: confirm answered: false"]),
+            &Err("brain closed the session".into()),
+        );
+        assert!(n.error);
     }
 
     #[test]

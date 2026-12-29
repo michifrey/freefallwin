@@ -190,6 +190,8 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    /// Set until the brain has proved it is the one the app started.
+    unproven: bool,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -236,6 +238,7 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            unproven: false,
             monitor: None,
             on_action: None,
             on_show: None,
@@ -318,6 +321,7 @@ impl<T: Transport> Client<T> {
             owner_nonce: owner.as_ref().map(|(_, n, _)| n.clone()),
             owner_proof: owner.as_ref().map(|(_, _, p)| p.clone()),
         };
+        self.unproven = owner.is_some();
         self.send(ev::SESSION_CREATE, &create)?;
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -330,6 +334,7 @@ impl<T: Transport> Client<T> {
                 {
                     return Err("the brain on this port is not the one Freefall started".into());
                 }
+                self.unproven = false;
                 return Ok(c);
             }
         }
@@ -520,6 +525,10 @@ impl<T: Transport> Client<T> {
                 }
             }
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            // Whoever has the port could send these before it proves itself.
+            BrainEvent::Commands(_) | BrainEvent::ConfirmRequest(_) if self.unproven => {
+                self.log.push("ignored a command from an unproven brain".into());
+            }
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;

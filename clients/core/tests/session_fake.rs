@@ -1195,6 +1195,29 @@ fn a_brain_that_cannot_prove_the_token_is_refused() {
 }
 
 #[test]
+fn nothing_runs_before_the_brain_has_proved_itself() {
+    let (client_end, brain_end) = mem_pair();
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.owner_token = Some("t".repeat(64));
+    let mut brain = Brain(brain_end);
+    // Another program on the port answers with a command that needs no frame.
+    brain.say("computer.commands", json!({"cmds": [cmd("c1", r#"open "Notepad""#)]}));
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = opened.clone();
+    c.set_opener(Box::new(move |_| {
+        seen.set(true);
+        Ok("launch")
+    }));
+    assert!(c.start(Duration::from_secs(1)).is_err());
+    assert!(!opened.get());
+    assert!(c.log.iter().any(|l| l.contains("unproven")), "{:?}", c.log);
+}
+
+#[test]
 fn the_agents_voice_is_kept_until_the_user_talks_over_it() {
     use freefall_client_core::media::{self, MediaKind};
     let (mut c, mut brain, _) = session(Mode::Background, false);

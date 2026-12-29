@@ -17,14 +17,25 @@ const BUILT_IN: &[(&[&str], &str)] = &[
     (&["edge", "microsoft edge"], "msedge.exe"),
 ];
 
-/// The user's folders: (names, folder in the profile).
-const FOLDERS: &[(&[&str], &str)] = &[
-    (&["desktop"], "Desktop"),
-    (&["documents", "dokumente", "my documents"], "Documents"),
-    (&["downloads"], "Downloads"),
-    (&["pictures", "bilder"], "Pictures"),
-    (&["music", "musik"], "Music"),
-    (&["videos"], "Videos"),
+/// One of the user's own folders. Windows knows where each one is; OneDrive
+/// may have moved it out of the profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Folder {
+    Desktop,
+    Documents,
+    Downloads,
+    Pictures,
+    Music,
+    Videos,
+}
+
+const FOLDERS: &[(&[&str], Folder)] = &[
+    (&["desktop"], Folder::Desktop),
+    (&["documents", "dokumente", "my documents"], Folder::Documents),
+    (&["downloads"], Folder::Downloads),
+    (&["pictures", "bilder"], Folder::Pictures),
+    (&["music", "musik"], Folder::Music),
+    (&["videos"], Folder::Videos),
 ];
 
 fn plain(name: &str) -> String {
@@ -37,8 +48,8 @@ fn stem(p: &Path) -> String {
 }
 
 /// What to open for `name`: a shortcut from `shortcuts` (the Start menu), a
-/// built-in part of Windows, or a folder under `profile`.
-pub fn choose(name: &str, shortcuts: &[PathBuf], profile: Option<&Path>) -> Result<String, String> {
+/// built-in part of Windows, or one of the user's folders, which `place` finds.
+pub fn choose(name: &str, shortcuts: &[PathBuf], place: impl Fn(Folder) -> Option<PathBuf>) -> Result<String, String> {
     let want = plain(name);
     if want.is_empty() || want.contains(['\\', '/', ':', '"', '*', '?', '<', '>', '|', '%']) {
         return Err("bad_command: open takes the name of an app or folder, not a path or an address".into());
@@ -56,9 +67,9 @@ pub fn choose(name: &str, shortcuts: &[PathBuf], profile: Option<&Path>) -> Resu
         return Ok(what.to_string());
     }
     if let Some((_, folder)) = FOLDERS.iter().find(|(n, _)| named(n))
-        && let Some(profile) = profile
+        && let Some(path) = place(*folder)
     {
-        return Ok(shown(&profile.join(folder)));
+        return Ok(shown(&path));
     }
     // "Chrome" for "Google Chrome": every word of the name, one match only.
     let words: Vec<&str> = want.split_whitespace().collect();
@@ -107,8 +118,8 @@ mod tests {
 
     #[test]
     fn names_find_apps_and_folders() {
-        let profile = Path::new("home");
-        let open = |n: &str| choose(n, &menu(), Some(profile));
+        let place = |f: Folder| Some(Path::new("home").join(format!("{f:?}")));
+        let open = |n: &str| choose(n, &menu(), place);
         assert!(open("word").unwrap().ends_with("Word.lnk"));
         assert!(!open("word").unwrap().contains("Uninstall"));
         assert!(open("Chrome").unwrap().ends_with("Google Chrome.lnk"));
@@ -129,8 +140,8 @@ mod tests {
             "",
             "cmd /c dir",
         ] {
-            assert!(choose(bad, &menu(), None).is_err(), "{bad}");
+            assert!(choose(bad, &menu(), |_| None).is_err(), "{bad}");
         }
-        assert!(choose("cmd", &menu(), None).is_err(), "not in this Start menu");
+        assert!(choose("cmd", &menu(), |_| None).is_err(), "not in this Start menu");
     }
 }
